@@ -97,3 +97,25 @@ env(部署+校准) → ①permissive → ②probe cred → ③零写 cap_bset
 | 阶段① 长时间不命中 | 息屏/doze、机身过热、射频干扰 | 每轮自动点屏；健康卡显示温度/唤醒/内存/posix slab；建议卡给出可操作项 |
 | ⑥ `kernelsu 未加载` | kallsyms 不可读 / 符号缺失 / 版本不符 | 先真地址、失败自动切离线表+slide；失败时把 `PATCH_RC / LOAD_RC` 写进阶段明细 |
 | 命中后设备重启 | timerqueue 被写坏的固有副作用（5–9 分钟） | 检测 `boot_id` 变化并提示；界面提供「重启」按钮做正常重启 |
+
+## 8. 开跑前的就绪度门（2026-12-01）
+
+温度侧是「温度闸强度」（`TempGate` + `_cooldownGate()`：**轻/中/重/关闭**四档，10s 一次采样，
+最多等 5 分钟，等不下来就放弃本轮并给出提示；选「关闭」则连后续 relaxed 重入也不等）。
+本节说的是**另一道门**：设备**就绪度**。
+
+刚重启时 tracefs 可能没就绪、`kmem` 事件还没打开、可用内存不足 —— 这时硬跑会把命中率
+直接打下去（历史现象：fresh boot 第一发容易中，同 boot 复发变差）。所以启动链路时先探一轮：
+
+| 指标 | 判据 | 探针文件（shell 可访问） |
+|---|---|---|
+| tracefs 可写 | `echo 1 > tracing_on` 成功 | `tracing_on`(0666) |
+| 原始环形缓冲可读 | `trace_pipe_raw` 能读 | `per_cpu/cpu0/trace_pipe_raw`(0440 `readtracefs`) |
+| kmem 事件可用 | 写 `enable_event:kmem:kmem_cache_alloc` 成功 | `events/kmem/rss_stat/trigger`(0666) |
+| 事件真能出记录 | kick 一次后 `trace` 里 `grep kmem_cache_alloc > 0` | `trace`(0666) |
+| 内存够 | `MemAvailable ≥ 1.2 GB` | `/proc/meminfo` |
+
+- 全部**不需要 root**（这正是 MagicRoot 的 `--check` 用的那套文件）。
+- 实现：`lib/chain.dart` → `_probeReady()` / `_waitReady()`，在 `start()` 里 `_snapshotOptions()`
+  之后调用；每 3 s 重试一次，最多等 `optReadySec`（默认 60 s，滑杆 0–180），超时也开跑。
+- 选项里可**整项关闭**（`opt.ready=false`），关掉只打一行 `[ready] 就绪度检测已关闭（选项）`。
