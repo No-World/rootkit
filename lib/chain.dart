@@ -152,6 +152,13 @@ class RootChain extends ChangeNotifier {
   /// 温度闸档位：等降温到多少度才开打 / 最多等多久 / 等满仍高于多少度就放弃本轮
   TempGate optTempGate = TempGate.normal;
 
+  /// ★ 2026-12-01：开跑前的**就绪度检测**（默认开，可在选项里关）。
+  /// 刚重启时 tracefs / kmem 事件 / 可用内存都可能没就绪，硬跑会直接把命中率打下去
+  /// （MagicRoot 的 `--check` 就是这类指标：mem_avail_kb、tracefs、trigger、event、slide）。
+  bool optReady = true;
+  /// 就绪度等待上限（秒）；0 = 只探一次、不等待
+  int optReadySec = 60;
+
   /// 启动时检查 GitHub Release 是否有新版（默认开；关掉只影响自动检查）
   bool optUpdateCheck = true;
 
@@ -185,12 +192,16 @@ class RootChain extends ChangeNotifier {
     }
     final g2 = await ShizukuShell.getPref('opt.dim');
     if (g2 != null) optDim = g2 == '1';
+    final r2 = await ShizukuShell.getPref('opt.ready');
+    if (r2 != null) optReady = r2 == '1';
+    final s2 = await ShizukuShell.getPref('opt.readySec');
+    if (s2 != null) optReadySec = int.tryParse(s2) ?? 60;
     notifyListeners();
   }
 
   Future<void> setOptions({bool? wifiOff, bool? tap, bool? stayOn, bool? cleanup,
       bool? killBg, TempGate? tempGate, bool? dim, ParamSet? paramSet,
-      bool? updateCheck}) async {
+      bool? updateCheck, bool? ready, int? readySec}) async {
     if (wifiOff != null) {
       optWifiOff = wifiOff;
       await ShizukuShell.setPref('opt.wifiOff', wifiOff ? '1' : '0');
@@ -210,6 +221,14 @@ class RootChain extends ChangeNotifier {
     if (cleanup != null) {
       optCleanup = cleanup;
       await ShizukuShell.setPref('opt.cleanup', cleanup ? '1' : '0');
+    }
+    if (ready != null) {
+      optReady = ready;
+      await ShizukuShell.setPref('opt.ready', ready ? '1' : '0');
+    }
+    if (readySec != null) {
+      optReadySec = readySec;
+      await ShizukuShell.setPref('opt.readySec', '$readySec');
     }
     if (tempGate != null) {
       optTempGate = tempGate;
@@ -968,6 +987,75 @@ class RootChain extends ChangeNotifier {
 
   // ---------------------------------------------------------------- 主流程
 
+
+  // ================= 开跑前的就绪度门（2026-12-01） =================
+  //  只用 shell 就能访问的文件（0666 / readtracefs）⇒ 不需要 root。
+  //  指标照 MagicRoot 的 `--check`：tracefs 可写、rss_stat trigger 可用、
+  //  trace 里能出 kmem_cache_alloc 记录、可用内存够、slide 已对齐。
+
+  /// 就绪度探针：返回一个 map（键 = 行首 `=` 前的名字）
+  Future<Map<String, String>> _probeReady() async {
+    final r = await ShizukuShell.run(
+        r'TR=/sys/kernel/tracing; '
+        r'echo ON=$(cat $TR/tracing_on 2>/dev/null); '
+        r'echo MEM=$(awk "/MemAvailable/{print \$2}" /proc/meminfo 2>/dev/null); '
+        r'echo ENF=$(cat /sys/fs/selinux/enforce 2>/dev/null); '
+        r'head -c 1 $TR/per_cpu/cpu0/trace_pipe_raw >/dev/null 2>&1 && echo RAW=1 || echo RAW=0; '
+        r'(echo 1 > $TR/tracing_on) >/dev/null 2>&1 && echo WON=1 || echo WON=0; '
+        r'(echo "enable_event:kmem:kmem_cache_alloc" > $TR/events/kmem/rss_stat/trigger) '
+        r'  >/dev/null 2>&1 && echo TRIG=1 || echo TRIG=0; '
+        r'(echo 1 > $TR/events/kmem/rss_stat/enable) >/dev/null 2>&1 && echo EN=1 || echo EN=0; '
+        r'dd if=/dev/zero of=/data/local/tmp/rk/.kick bs=4096 count=32 2>/dev/null; '
+        r'cat /data/local/tmp/rk/.kick >/dev/null 2>&1; rm -f /data/local/tmp/rk/.kick; '
+        r'echo EV=$(grep -c kmem_cache_alloc $TR/trace 2>/dev/null)');
+    final m = <String, String>{};
+    for (final line in r.out.split('\n')) {
+      final i = line.indexOf('=');
+      if (i <= 0) continue;
+      m[line.substring(0, i).trim()] = line.substring(i + 1).trim();
+    }
+    return m;
+  }
+
+  /// 等设备就绪（最多 optReadySec 秒）；超时也开跑，只是记一行日志。
+  Future<void> _waitReady() async {
+    if (!optReady) {
+      _log('[ready] 就绪度检测已关闭（选项）');
+      return;
+    }
+    final budget = optReadySec <= 0 ? 0 : optReadySec;
+    final t0 = DateTime.now();
+    var last = '';
+    for (var i = 0; i < 2000; i++) {
+      if (_stop || !running) return;
+      final m = await _probeReady();
+      final memKb = int.tryParse(m['MEM'] ?? '') ?? 0;
+      final ev = int.tryParse(m['EV'] ?? '') ?? 0;
+      final raw = m['RAW'] == '1';
+      final won = m['WON'] == '1';
+      final trig = m['TRIG'] == '1';
+      final ok = raw && won && ev > 0 && memKb >= 1200000;
+      final desc = 'raw=${raw ? 1 : 0} won=${won ? 1 : 0} trig=${trig ? 1 : 0} '
+          'ev=$ev mem=${(memKb / 1024).toStringAsFixed(0)}MB';
+      if (ok) {
+        _log('[ready] 就绪 ⇒ $desc');
+        return;
+      }
+      if (desc != last) {
+        _log('[ready] 未就绪 ⇒ $desc（最多等 ${budget}s，选项里可关）');
+        last = desc;
+      }
+      if (budget == 0) return;
+      if (DateTime.now().difference(t0).inSeconds >= budget) {
+        _log('[ready] 等待 ${budget}s 超时 ⇒ 按当前状态开跑');
+        return;
+      }
+      phase = '等待设备就绪（$ev 事件 / ${(memKb / 1024).toStringAsFixed(0)}MB）';
+      notifyListeners();
+      await _sleep(3000);
+    }
+  }
+
   Future<void> start() async {
     if (running) return;
     if (startCooldownLeft > 0) {
@@ -1001,6 +1089,7 @@ class RootChain extends ChangeNotifier {
     try {
       bootId = await _bootId();
       await _snapshotOptions(); // 先记录原值，运行结束/成功后可原样恢复
+      await _waitReady(); // ★ 2026-12-01：先等设备就绪（选项里可关）
       await refreshHealth(force: true);
       // 探测现状（决定哪些阶段可直接跳过）
       try {

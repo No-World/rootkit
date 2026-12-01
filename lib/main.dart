@@ -1269,6 +1269,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   SwitchListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
+                    value: chain.optReady,
+                    title: const Text('开跑前就绪度检测', style: TextStyle(fontSize: 14)),
+                    subtitle: Text(
+                        '刚重启时 tracefs/事件/内存可能还没就绪，硬跑会拉低命中率。'
+                        '就绪才开打，最多等 ${chain.optReadySec}s',
+                        style: const TextStyle(fontSize: 11)),
+                    onChanged: (v) async {
+                      await chain.setOptions(ready: v);
+                      if (ctx2.mounted) setSt(() {});
+                    },
+                  ),
+                  if (chain.optReady)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8, right: 8),
+                      child: Row(children: [
+                        const Text('最多等',
+                            style: TextStyle(fontSize: 11, color: Colors.white54)),
+                        Expanded(
+                          child: Slider(
+                            min: 0,
+                            max: 180,
+                            divisions: 12,
+                            value: chain.optReadySec.toDouble().clamp(0, 180),
+                            label: '${chain.optReadySec}s',
+                            onChanged: (v) async {
+                              await chain.setOptions(readySec: v.round());
+                              if (ctx2.mounted) setSt(() {});
+                            },
+                          ),
+                        ),
+                        Text('${chain.optReadySec}s', style: const TextStyle(fontSize: 11)),
+                      ]),
+                    ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
                     value: chain.optKillBg,
                     title: const Text('运行前清理第三方后台',
                         style: TextStyle(fontSize: 14)),
