@@ -27,7 +27,9 @@ enum TempGate {
   normal('中等', 44000, 18, 55000,
       '≥44°C 就开始等，最多 3 分钟；仍 >55°C 放弃（推荐）'),
   strict('重度', 40000, 36, 50000,
-      '≥40°C 就等，最多 6 分钟；仍 >50°C 放弃（最稳，但很慢）');
+      '≥40°C 就等，最多 6 分钟；仍 >50°C 放弃（最稳，但很慢）'),
+  off('关闭', 0, 0, 0,
+      '不等温：任何温度都直接开打（高温会显著降低命中率、增加 panic 与重启风险）');
 
   const TempGate(this.title, this.limitMc, this.tries, this.abortMc, this.desc);
   final String title;
@@ -2238,6 +2240,10 @@ class RootChain extends ChangeNotifier {
   /// [relaxed] 用于 phase1/phase2：实测 P1/P2 在 37–42°C 也是一发命中，
   /// 没必要按用户档位长等；这里只挡真正过热的（>48°C 才等、60s 封顶、>58°C 放弃）。
   Future<void> _cooldownGate({bool relaxed = false}) async {
+    if (optTempGate == TempGate.off) {
+      if (!relaxed) _log('[temp] 温度闸已关闭（选项）⇒ 不等温直接开打');
+      return;
+    }
     final limitMc = relaxed ? 48000 : optTempGate.limitMc;
     final tries = relaxed ? 6 : optTempGate.tries;
     final abortMc = relaxed ? 58000 : optTempGate.abortMc;

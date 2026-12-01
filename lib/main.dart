@@ -1258,6 +1258,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         ButtonSegment(value: TempGate.light, label: Text('轻度')),
                         ButtonSegment(value: TempGate.normal, label: Text('中等')),
                         ButtonSegment(value: TempGate.strict, label: Text('重度')),
+                        ButtonSegment(value: TempGate.off, label: Text('关闭')),
                       ],
                       selected: {chain.optTempGate},
                       onSelectionChanged: (sel) async {
