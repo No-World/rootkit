@@ -6,6 +6,20 @@ import 'package:rootkit/chain98260_log.dart';
 /// 阶段列表/标题按路线换、64560 链保留可切换、98260 失败建议能给出下一步。
 /// 不联网、不需要设备（ShizukuShell.setPref 走 MethodChannel 失败会被吞掉）。
 void main() {
+  test('路线标签带 CVE 编号（状态监控要显示当前用的是哪个 CVE）', () {
+    expect(kCve64560, 'CVE-2026-64560');
+    expect(kCve98260, 'CVE-2026-98260');
+    expect(ChainRoute.c64560.cve, 'CVE-2026-64560');
+    expect(ChainRoute.c98260.cve, 'CVE-2026-98260');
+    expect(ChainRoute.c64560.shortName, '64560');
+    expect(ChainRoute.c98260.shortName, '98260');
+    // 状态条胶囊的完整文案
+    expect(ChainRoute.c64560.label, '路线 64560 · CVE-2026-64560');
+    expect(ChainRoute.c98260.label, '路线 98260 · CVE-2026-98260');
+    // 两条路线不能撞成同一个 CVE
+    expect(ChainRoute.c64560.cve == ChainRoute.c98260.cve, isFalse);
+  });
+
   test('默认 64560 路线：8 个阶段 + 原 64560 标题、资产 4 件', () {
     final c = RootChain();
     expect(c.route, ChainRoute.c64560);

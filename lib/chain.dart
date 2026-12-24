@@ -66,6 +66,21 @@ enum StageId {
 ///     finit(module.ko) → finit(kernelsu) → ksud late-load → su）
 enum ChainRoute { c64560, c98260 }
 
+/// 两条路线各自对应的 CVE 编号（App 的状态监控 / 选项里要标明当前用的是哪个漏洞）
+const String kCve64560 = 'CVE-2026-64560';
+const String kCve98260 = 'CVE-2026-98260';
+
+extension ChainRouteInfo on ChainRoute {
+  /// 路线短名（64560 / 98260）
+  String get shortName => this == ChainRoute.c98260 ? '98260' : '64560';
+
+  /// 该路线利用的 CVE 编号
+  String get cve => this == ChainRoute.c98260 ? kCve98260 : kCve64560;
+
+  /// 状态监控（状态条）上的那一颗胶囊：`路线 98260 · CVE-2026-98260`
+  String get label => '路线 $shortName · $cve';
+}
+
 const Map<StageId, String> stageTitles = {
   StageId.env: '环境检查 · 部署资产',
   StageId.permissive: '① SELinux → Permissive',

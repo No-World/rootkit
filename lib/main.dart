@@ -448,8 +448,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _healthRow() {
     final h = chain.health;
     final items = <String>[];
-    // 路线（64560 / 98260）—— 直接显示在状态条最前面，避免误跑错链
-    items.add(chain.route == ChainRoute.c98260 ? '路线 98260' : '路线 64560');
+    // 路线 + 当前使用的 CVE 编号（64560 → CVE-2026-64560 / 98260 → CVE-2026-98260）
+    // —— 直接显示在状态条最前面，避免误跑错链，也一眼能看出用的是哪个漏洞
+    items.add(chain.route.label);
     final t = int.tryParse(h['T'] ?? '');
     if (t != null && t > 0) {
       // 分档与参考实现一致：≤40 最佳 / ≤55 可用 / >55 偏高
@@ -1146,10 +1147,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     title: const Text('路线', style: TextStyle(fontSize: 14)),
                     subtitle: Text(
                         chain.route == ChainRoute.c98260
-                            ? '98260 = ONE_SHOT 一发全链（uid0+enforce=0+cap16 → 当场 slide/ko_patch → '
+                            ? '${ChainRoute.c98260.cve}：ONE_SHOT 一发全链（uid0+enforce=0+cap16 → 当场 slide/ko_patch → '
                                 'finit(KernelSU) → ksud → su）。固定参数：ATTEMPTS=30 / MR_TIMEOUT=1800 / '
                                 'PURITY_MIN=0；要求干净 boot（Enforcing、load ≤ 25、无 kernelsu）'
-                            : '64560 = 原 8 阶段链（permissive → 候选 cred → 零写 cap_bset → '
+                            : '${ChainRoute.c64560.cve}：原 8 阶段链（permissive → 候选 cred → 零写 cap_bset → '
                                 '指针写 cap_effective → 模块 → KSU → su）',
                         style: const TextStyle(fontSize: 11)),
                   ),
@@ -1161,8 +1162,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                       segments: const [
-                        ButtonSegment(value: ChainRoute.c64560, label: Text('64560')),
-                        ButtonSegment(value: ChainRoute.c98260, label: Text('98260')),
+                        ButtonSegment(
+                            value: ChainRoute.c64560, label: Text('64560')),
+                        ButtonSegment(
+                            value: ChainRoute.c98260, label: Text('98260')),
                       ],
                       selected: {chain.route},
                       onSelectionChanged: chain.running

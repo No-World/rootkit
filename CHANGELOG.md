@@ -24,8 +24,9 @@
     su id/`SU_ID_RC`/`SU_CTX_RC`）+ `finit.log`；失败归因 12 类（miss/foreign/half/cap16/enforce/
     ksu-slide/ksu-patch/ksu-finit/ksu-mods/ksu-late/su/running）并各自给可操作建议；`errno=17 EEXIST` 当幂等成功。
   - env 阶段前置检查：不支持的内核（`lookupKernel` 不命中）直接拦；Permissive 残留 / load>25 / 已有 kernelsu 打警告。
-  - 选项里 98260 下隐藏 64560 专属的「参数集（PRE_PIPES）」并改显示固定参数说明；状态条新增 `路线 98260` /
-    `load` 胶囊，资产计数按路线 `n/8`。
+  - 选项里 98260 下隐藏 64560 专属的「参数集（PRE_PIPES）」并改显示固定参数说明；状态条新增
+    `路线 64560 · CVE-2026-64560` / `路线 98260 · CVE-2026-98260` 胶囊（**状态监控里直接显示当前用的 CVE 号**；
+    `ChainRoute.cve` / `.label`）、`load` 胶囊；资产计数按路线 `n/8`；选项→路线的说明也带 CVE 编号。
 - **第三方许可**：`assets/98260/ko_patch.gz` 来自 MagicRoot 的 `ko_patch.c`+`throne_patch.c`（AGPL-3.0）——
   源码置 `third_party/magicroot/source/`，APK 内随包 `assets/third_party/magicroot/{COPYING,NOTICE}`；
   `ksud_kernelsu.manager` 归 KernelSU（GPL-2.0，复用 `third_party/kernelsu/` 的声明）。
