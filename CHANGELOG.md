@@ -99,7 +99,7 @@
 - **新增单测** `test/log_scroll_test.dart`（`logIsAtBottom` 纯函数 6 条）+
   `test/chain_boot_options_test.dart`（选项未读时 `detectStatus()` 空操作 3 条）。
 
-## 未发布 — 2026-12-24 — 64560 优化合入（P1-9 / P1-11 / P1-10；assets 重编，待真机验证）
+## 未发布 — 2026-12-24 — 64560 优化合入（P1-9 / P1-11 / P1-10；assets 重编 + 真机验证）
 
 - **资产重编：把 64560 的离线优化真正合进 APK（之前只停在「源码 + `.new`」）**
   `assets/{x645,pc,ksupatch}` 之前都是十月的旧构建，而 lab 源码已经改了三处；
@@ -133,10 +133,18 @@
   KSU 版本迭代那条线，本轮不动。
 - **新增 `test/payload_assets_test.dart`**：解 `assets/*.gz` 断言「只有新源码才编得出来」的锚点串
   （x645 的 `P645_MIN_DRAIN_MS`、ksupatch 的 `xindex_repaired=` / `--release`、pc 不含 `force_feature`）
-  —— 防「源码改了、assets 还是旧构建」这类假象重演。`flutter test` 23/23 通过；`flutter analyze`
-  45 条既有告警（与改动前一致，无 error）。
-- **待真机验证**（设备不在手边）：x645 新判据的命中率 / drain 时长 / head=0 后无野指针、
-  pc 的 bit16 口径、ksupatch 的 vermagic 实际加载；清单见 `docs/05-64560-align.md` §6。
+  —— 防「源码改了、assets 还是旧构建」这类假象重演。`flutter test` 101/101 通过；`flutter analyze` 49 条既有告警（无 error）。
+- **真机验证（2026-12-24，MLY-AN00 / 6.12.58，boot `eda7cd13`）全链通**：
+  permissive try1 命中（`LEAK_ORACLE off=0xc78`、`v8_drain drained=1 wait=7908ms`）→ pc 14 候选
+  （`bit16 == ((cred+0x40)>>16)&1` 14/14 全对）→ phase1 try2 命中 `CAPBND_ZERO idx=13`
+  → phase2 try3 命中 `CAPEFF_OK` → `TRYLOAD ret=0` / `AFTER_MOD uid=0` / `ROOT_OK` →
+  ksupatch `225/225 patched, missing=0` + `VERMAGIC=6.12.58-…`（默认读 osrelease）+ ml2 `finit ret=0`
+  → `kernelsu` 在 `/proc/modules`、`su -c id` → `u:r:ksu:s0`。三次命中的槽偏移均 `%0x100==0x78`，
+  `min_drain` 生效（wait 5111/7759/7908ms ≥ 4500），命中后 10+ 分钟无重启（boot_id 未变）。
+  详见 `docs/05-64560-align.md` §6。新发现（不阻塞本 PR）：probe_cand 的 `try_load_ksu` 没先
+  `echo 0 > kptr_restrict`（本机 `kptr_restrict=2`）⇒ 候选自加载 KSU 走不通，App 的 ⑥ 会等 24s
+  后回退 root-shell 路径（能过）；`try_load_ksu` 里 `… | tail -4; echo PATCH_RC=$?` 的 `$?` 是
+  `tail` 的，恒 0（不可当判据）。
 
 ## v1.0.18 — 2026-11-17 — BKQ-AN10 适配修复
 - **★ 修 `permissive` 阶段「判据通过但内核零写入」（关键 bug）**：
