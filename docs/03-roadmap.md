@@ -46,8 +46,10 @@ slide 目前只在有 root 时取（`_stext`）。若要完全脱离 root：
 
 ### 2.3 稳定性
 
-- 命中后 5–9 分钟的延迟 panic 是**固有副作用**（timerqueue 被写坏）。可选缓解：
-  命中后立即主动 `reboot`（牺牲一轮），或让最后一次写不破坏 `root->rb_node`。
+- ~~命中后 5–9 分钟的延迟 panic 是**固有副作用**（timerqueue 被写坏）~~ → **issue #14 已修**
+  （2026-12-25，`P645_PTRW_TERM`：mode3 的值节点挂到同一 cred 的全零 cap 区当哑节点
+  ⇒ 收尸时 `leftmost` 归零、不进 `____rb_erase_color`；真机 30 分钟无 panic，见 `docs/05-64560-align.md` §8）。
+  剩下的 panic 面只有「命中后落位失败」→ 可选缓解：命中后立即主动 `reboot`（牺牲一轮）。
 - 设备重启后 `pm install` 的包可能消失（系统侧回滚 `/data/system` 类状态，连用户卸载的预装应用也会恢复）。
   对策：APK 常驻 `/data/local/tmp/rk_latest.apk`，重启后 `pm install -r` 即可。
 

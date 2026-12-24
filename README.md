@@ -29,7 +29,7 @@ KSU 加载成功后自动跳转 KernelSU。
 | 单轮（一次运行）成功率 | **≈65%**（唯一损失是命中后 landing 失败导致的内核 panic 重启） |
 | 3 轮内成功率 | **≈96%** |
 | 一次提权耗时 | 顺利 ≈3 分钟 · 中位 **≈4 分钟** · 不顺 ≈6 分钟（每发爆破固定 16.4 秒） |
-| 已知副作用 | 命中后 5–9 分钟内有概率 panic 重启；`selinux_state.initialized` 被清零（模块加载后恢复） |
+| 已知副作用 | ~~命中后 5–9 分钟 panic 重启~~（**issue #14 已修**：mode3 哑节点终止链 `P645_PTRW_TERM`，真机 30 分钟无 panic，见 `docs/05-64560-align.md` §8）；`selinux_state.initialized` 被清零（模块加载后恢复） |
 
 ---
 
@@ -41,7 +41,8 @@ KSU 加载成功后自动跳转 KernelSU。
 ① SELinux → Permissive   （零写 selinux alias，最多 4 轮 × 4 发，单发 77%）
 ② 候选进程捕获 cred      （perf kmem_cache_alloc(324) + 一次成功 capset）
 ③ 零写 cap_bset          （cred+0x48 = 0，最多 3 轮 × 8 发，按 bit16 排序目标）
-④ 指针写 cap_effective    （cred+0x40；必须 mode 4，mode 3 在 parent=0 时会写 0x8 触发 panic）
+④ 指针写 cap_effective    （`3:cred+0x38:cred+0x40`；值节点改挂同一 cred 的全零 cap 区 `cred+0x30` 当哑节点
+                          （`P645_PTRW_TERM`，默认开）⇒ 收尸时 `leftmost` 归零、不进颜色回溯 ⇒ 不再有延迟 panic）
 ⑤ 加载模块 → uid=0       （候选自己 finit_module；模块做 uid=0 + 全 caps + 恢复 selinux initialized + 起 5556 root shell）
 ⑥ 补丁 + 加载 KernelSU   （ksupatch 写 kallsyms 绝对地址 + ml2 装载 LKM，allow_shell=1）
 ⑦ su 验证 · 跳转         （su -c id 通过 → 自动打开 KernelSU；成功后状态变为「越狱成功」）
@@ -142,7 +143,9 @@ cp android/key.properties.example android/key.properties    # 填自己的 keyst
 - **右上角重启是下拉菜单**：软重启（只重启系统框架，KSU 模块保留）/ 正常重启。
 - **每次重启后**：Shizuku 会停 → 重新启动 Shizuku → 打开本 App → 点「开始越狱」。
 - 单轮约 3–6 分钟；失败会按阶段重试，日志里能看到 `CAPBND_ZERO` / `CAPEFF_OK` / `ROOT_OK` 等判据。
-- 中途设备若 panic 重启（命中后的延迟崩溃，历史规律 5–9 分钟），App 会提示"设备重启，需重新启动 Shizuku"。
+- 中途设备若 panic 重启：历史上是「命中后 5–9 分钟的延迟崩溃」（issue #14，**2026-12-25 已修**：
+  `P645_PTRW_TERM` 哑节点终止链）；现在还剩的 panic 是「**命中后落位失败**」（回收没抢到那页，
+  见 `docs/04-benchmark.md` 的 ~19%/shot）。App 会提示"设备重启，需重新启动 Shizuku"。
 - 成功后：`su` 可用（`allow_shell=1`，shell 免审批），App 自动跳到 KernelSU；
   KSU 面板会显示「工作中 [越狱模式]」。
 - 同一个 boot 内重复运行：模块名会随机化（`pwn4` → `pwnX`），避免 EEXIST。
