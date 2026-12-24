@@ -172,6 +172,14 @@ class RootChain extends ChangeNotifier {
   bool optDim = true;
   static const int kDimBrightness = 1;
 
+  /// 持久化选项（`loadOptions()`）是否已经读完。
+  ///
+  /// 启动时 `loadOptions()` 是异步的（走通道读 App 私有 SharedPreferences），而
+  /// `detectStatus()` 可能在它之前就被调（`initState` 里 `startHealthPolling()` /
+  /// `_refreshShizuku()` 都会触发）——那时各开关还是默认值，探出来的结论不可信。
+  /// ⇒ 选项读完之前 `detectStatus()` 直接返回；读完后再由界面重探一次（见 main.dart `_bootOptions`）。
+  bool _optionsLoaded = false;
+
   Future<void> loadOptions() async {
     final a = await ShizukuShell.getPref('opt.wifiOff');
     final b = await ShizukuShell.getPref('opt.tap');
@@ -198,6 +206,7 @@ class RootChain extends ChangeNotifier {
     if (r2 != null) optReady = r2 == '1';
     final s2 = await ShizukuShell.getPref('opt.readySec');
     if (s2 != null) optReadySec = int.tryParse(s2) ?? 60;
+    _optionsLoaded = true;
     notifyListeners();
   }
 
@@ -521,7 +530,9 @@ class RootChain extends ChangeNotifier {
   }
 
   void _stage(StageId id, StageStatus st, {String? detail}) {
-    final s = _byId[id]!;
+    final s = _byId[id];
+    // 在途的异步结果可能带着阶段表里已经没有的 id ⇒ 忽略，不崩
+    if (s == null) return;
     s.status = st;
     if (detail != null) s.detail = detail;
     notifyListeners();
@@ -1325,6 +1336,9 @@ class RootChain extends ChangeNotifier {
 
   /// 自上而下探测设备现状：先从“最终目标”往回判，命中就一路跳过前面的步骤。
   Future<void> detectStatus() async {
+    // 选项还没读完（loadOptions 未完成）⇒ 先不探：此时各开关还是默认值，结论不可信；
+    // 读完选项后由界面重探一次（见 main.dart _bootOptions）
+    if (!_optionsLoaded) return;
     // 先看有没有上次 panic 遗留的设置快照（有就还原掉，别让用户的超时/常亮一直停在工具值）
     await restoreLeftoverOptions();
     skipReason.clear();

@@ -95,6 +95,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 不在 initState 里 await：读选项要走 Shizuku 通道，不能阻塞首帧。
   Future<void> _bootOptions() async {
     await chain.loadOptions();
+    // 选项（含各开关）现在才读进来 ⇒ 启动时那次 detectStatus 可能因「选项未读」被门控跳过，
+    // 这里重置后重探一次（否则界面可能一直停在“未探测”的状态）
+    _statusProbed = false;
+    if (mounted && _shizuku) _probeStatusOnce();
     final skip = await ShizukuShell.getPref('update.skip');
     if (skip != null && skip.isNotEmpty && mounted) {
       setState(() => _updateSkipped = skip);

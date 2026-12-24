@@ -1,12 +1,20 @@
 # 变更记录
 
-## 未发布 — 2026-12-25 — 日志改成终端式自动滚动（贴底才跟随）
+## 未发布 — 2026-12-25 — 日志改成终端式自动滚动（贴底才跟随）；冷启探测等选项读完
 
 - **日志改成终端式自动滚动**：`_onChange` 不再每次通知都 `jumpTo(maxScrollExtent)`，
   只在新日志到达前**已贴底**（`logIsAtBottom(pixels, max)`，阈 24px）时才跟随；
   用户往上翻 → 停住不动，并显示一颗「新日志 ↓」按钮（点它回底部并恢复自动跟随）；
   首次显示仍滚到底。之前往上翻看日志时会被每次通知拽回底部。
-- **新增单测** `test/log_scroll_test.dart`（`logIsAtBottom` 纯函数 6 条）。
+- **冷启竞态：`detectStatus()` 等选项读完再探**（选项读取是异步的）：
+  `loadOptions()` 走通道读 App 私有 SharedPreferences，而启动时的探测可能在它之前就跑
+  （`initState` 里的轮询/授权回调都会触发）——那时各开关还是默认值，探出来的结论（哪些阶段
+  可跳过、是否已越狱）不可信。修：`RootChain._optionsLoaded` 门控（未读完 `detectStatus()`
+  直接返回）、`_bootOptions()` 读完选项后重置重探一次、`_stage()` 对阶段表里没有的 id 空安全忽略。
+  注：98260 路线上「冷启阶段停在 1/5」（`opt.route` 读到之前用默认路线探）是同一竞态的路线侧
+  表现，依赖 `ChainRoute`（只在 PR #17 分支），那部分留在 PR #17。
+- **新增单测** `test/log_scroll_test.dart`（`logIsAtBottom` 纯函数 6 条）+
+  `test/chain_boot_options_test.dart`（选项未读时 `detectStatus()` 空操作 3 条）。
 
 ## v1.0.18 — 2026-11-17 — BKQ-AN10 适配修复
 - **★ 修 `permissive` 阶段「判据通过但内核零写入」（关键 bug）**：
