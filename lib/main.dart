@@ -15,6 +15,14 @@ import 'updater.dart';
 /// 项目主页（AppBar 与选项里都可一键跳转）
 const String kRepoUrl = 'https://github.com/No-World/rootkit';
 
+/// 日志滚动是否「贴底」—— 终端式自动滚动的判据（纯函数，单测用）。
+///
+/// `maxScrollExtent <= 0` 说明内容还不够一屏（自然算贴底）；否则只看当前位置距底部是否
+/// ≤ [threshold] 像素。`threshold` 小一点更“严格”（必须真的滚到底才继续自动跟）。
+/// 返回 true：下一条日志到来时自动滚到底；false：用户往上翻过，不要动它。
+bool logIsAtBottom(double pixels, double maxScrollExtent, {double threshold = 24}) =>
+    maxScrollExtent <= 0 || pixels >= maxScrollExtent - threshold;
+
 void main() {
   runApp(const RootKitApp());
 }
@@ -52,6 +60,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final GlobalKey _logCardKey = GlobalKey(); // 日志卡片（用于"从卡片放大"的起点矩形）
   final GlobalKey _logBodyKey = GlobalKey();
   final ScrollController _logScroll = ScrollController();
+
+  /// 日志是否「贴底自动跟随」（终端式）：贴底 ⇒ 新日志自动滚到底；用户往上翻 ⇒ 停住不动。
+  bool _logFollow = true;
+  static const double _logFollowThreshold = 24; // px：距底部 ≤ 这个值算「贴底」
   bool _shizuku = false;
   bool _stagesExpanded = false; // 阶段列表默认折叠
   Timer? _shizukuPoll;   // Shizuku 授权状态轮询（3s，仅 binder 查询）
@@ -83,6 +95,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 不在 initState 里 await：读选项要走 Shizuku 通道，不能阻塞首帧。
   Future<void> _bootOptions() async {
     await chain.loadOptions();
+    // 选项（含各开关）现在才读进来 ⇒ 启动时那次 detectStatus 可能因「选项未读」被门控跳过，
+    // 这里重置后重探一次（否则界面可能一直停在“未探测”的状态）
+    _statusProbed = false;
+    if (mounted && _shizuku) _probeStatusOnce();
     final skip = await ShizukuShell.getPref('update.skip');
     if (skip != null && skip.isNotEmpty && mounted) {
       setState(() => _updateSkipped = skip);
@@ -164,16 +180,33 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _onChange() {
     _ensureCoolTick();
     if (!mounted) return;
+    // 终端式自动滚动：在**新内容布局之前**看当前位置是不是贴底（此时 position/max 还是旧内容）——
+    // 贴底 ⇒ 继续跟随；用户往上翻过 ⇒ 不再动它（等用户滚回底部或点「新日志 ↓」）。
+    if (_logScroll.hasClients) {
+      final p = _logScroll.position;
+      _logFollow = logIsAtBottom(p.pixels, p.maxScrollExtent,
+          threshold: _logFollowThreshold);
+    }
     setState(() {});
     if (chain.success && !_celebrated) {
       _celebrated = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _showSuccessDialog());
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      // 只在贴底时跟随：不在底部时不要拽回去（旧行为：每次通知都 jumpTo(max) → 翻看被拉走）
+      if (!_logFollow) return;
       if (_logScroll.hasClients) {
         _logScroll.jumpTo(_logScroll.position.maxScrollExtent);
       }
     });
+  }
+
+  /// 点「新日志 ↓」：滚到底并恢复自动跟随
+  void _jumpLogToBottom() {
+    if (_logScroll.hasClients) {
+      _logScroll.jumpTo(_logScroll.position.maxScrollExtent);
+    }
+    setState(() => _logFollow = true);
   }
 
   Future<void> _refreshShizuku() async {
@@ -1934,22 +1967,53 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
           const Divider(height: 1, color: Colors.white10),
           Expanded(
-            child: Scrollbar(
-              key: _logBodyKey,
-              controller: _logScroll,
-              child: SingleChildScrollView(
-                controller: _logScroll,
-                padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-                child: SelectableText(
-                  chain.logs.isEmpty ? '（等待运行…）' : chain.logs.join('\n'),
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 10,
-                    height: 1.3,
-                    color: Colors.white70,
+            child: Stack(
+              children: [
+                Scrollbar(
+                  key: _logBodyKey,
+                  controller: _logScroll,
+                  child: SingleChildScrollView(
+                    controller: _logScroll,
+                    padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+                    child: SelectableText(
+                      chain.logs.isEmpty ? '（等待运行…）' : chain.logs.join('\n'),
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                        height: 1.3,
+                        color: Colors.white70,
+                      ),
+                    ),
                   ),
                 ),
-              ),
+                // 用户往上翻、不在底部时：不自动滚，显示一颗「新日志 ↓」点回底部并恢复跟随
+                if (!_logFollow)
+                  Positioned(
+                    right: 12,
+                    bottom: 10,
+                    child: GestureDetector(
+                      onTap: _jumpLogToBottom,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 9, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF2E7D6B),
+                          borderRadius: BorderRadius.circular(12),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Colors.black45,
+                              blurRadius: 4,
+                              offset: Offset(0, 1),
+                            ),
+                          ],
+                        ),
+                        child: const Text('新日志 ↓',
+                            style: TextStyle(
+                                fontSize: 10.5, color: Colors.white)),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
         ],
