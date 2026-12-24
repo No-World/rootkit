@@ -23,6 +23,21 @@ const String kRepoUrl = 'https://github.com/No-World/rootkit';
 bool logIsAtBottom(double pixels, double maxScrollExtent, {double threshold = 24}) =>
     maxScrollExtent <= 0 || pixels >= maxScrollExtent - threshold;
 
+/// 自动弹更新窗的判据（纯函数，便于单测）：有新版本、本次启动还没自动弹过、
+/// 没勾「不再提醒」、且这个版本没被「跳过此版本」。
+bool shouldAutoPopupUpdate({
+  required bool hasUpdate,
+  required bool autoShown,
+  required bool noRemind,
+  required String latestVersion,
+  required String skippedVersion,
+}) =>
+    hasUpdate &&
+    !autoShown &&
+    !noRemind &&
+    latestVersion.isNotEmpty &&
+    latestVersion != skippedVersion;
+
 void main() {
   runApp(const RootKitApp());
 }
@@ -76,6 +91,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _updateBusy = false; // 正在检查
   DateTime? _updateTriedAt; // 上次发起检查的时间（失败后不频繁重试）
   String _updateSkipped = ''; // 用户点过「跳过此版本」的版本号
+  bool _updateNoRemind = false; // 用户勾过「不再提醒」：以后不再自动弹更新窗（手动仍可看）
   bool _updateAutoShown = false; // 本次启动是否已自动弹过更新窗
 
   @override
@@ -102,6 +118,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final skip = await ShizukuShell.getPref('update.skip');
     if (skip != null && skip.isNotEmpty && mounted) {
       setState(() => _updateSkipped = skip);
+    }
+    final noRemind = await ShizukuShell.getPref('update.noAutoRemind');
+    if (noRemind == '1' && mounted) {
+      setState(() => _updateNoRemind = true);
     }
     // 等首帧 / 免责声明稳住再发请求，开屏不抢带宽
     await Future<void>.delayed(const Duration(seconds: 2));
@@ -982,11 +1002,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  /// 自动弹更新窗（幂等）：本次启动只自动弹一次，点过「跳过此版本」的不再弹
+  /// 自动弹更新窗（幂等）：本次启动只自动弹一次；
+  /// 点过「跳过此版本」或勾过「不再提醒」的都不再自动弹（手动点「检查更新」仍会弹）
   void _maybeAutoPopupUpdate() {
     final r = _update;
-    if (r == null || !r.hasUpdate || _updateAutoShown) return;
-    if (r.latest!.version == _updateSkipped) return;
+    if (r == null) return;
+    if (!shouldAutoPopupUpdate(
+      hasUpdate: r.hasUpdate,
+      autoShown: _updateAutoShown,
+      noRemind: _updateNoRemind,
+      latestVersion: r.latest?.version ?? '',
+      skippedVersion: _updateSkipped,
+    )) {
+      return;
+    }
     if (!_canAutoPopup) return; // 开屏免责声明/选项弹窗还开着？等它关了再补
     _updateAutoShown = true;
     _showUpdateDialog();
@@ -1004,109 +1033,126 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!mounted || r == null) return;
     final rel = r.latest;
     var skip = false;
+    var noRemind = _updateNoRemind;
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        icon: Icon(
-          r.error != null
-              ? Icons.cloud_off_rounded
-              : r.hasUpdate
-                  ? Icons.system_update_rounded
-                  : Icons.check_circle_rounded,
-          size: 34,
-          color: r.error != null
-              ? Colors.orange
-              : r.hasUpdate
-                  ? const Color(0xFFFFC857)
-                  : const Color(0xFF4CAF80),
-        ),
-        title: Text(
-          r.error != null
-              ? '检查更新失败'
-              : r.hasUpdate
-                  ? '发现新版本 v${rel!.version}'
-                  : '已是最新版本',
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 16),
-        ),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '当前 v${r.current}'
-                '${rel == null ? '' : '  ·  线上 v${rel.version}'}',
-                style: const TextStyle(fontSize: 12, color: Colors.white60),
-              ),
-              if (r.error != null) ...[
-                const SizedBox(height: 8),
-                Text(r.error!,
-                    style: const TextStyle(fontSize: 12.5, height: 1.4)),
-                const SizedBox(height: 6),
-                const Text('越狱主流程不受影响，可以继续用当前版本。',
-                    style: TextStyle(fontSize: 11.5, color: Colors.white38)),
-              ],
-              if (r.hasUpdate) ...[
-                if (rel!.summary().isNotEmpty) ...[
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx2, setDlg) => AlertDialog(
+          icon: Icon(
+            r.error != null
+                ? Icons.cloud_off_rounded
+                : r.hasUpdate
+                    ? Icons.system_update_rounded
+                    : Icons.check_circle_rounded,
+            size: 34,
+            color: r.error != null
+                ? Colors.orange
+                : r.hasUpdate
+                    ? const Color(0xFFFFC857)
+                    : const Color(0xFF4CAF80),
+          ),
+          title: Text(
+            r.error != null
+                ? '检查更新失败'
+                : r.hasUpdate
+                    ? '发现新版本 v${rel!.version}'
+                    : '已是最新版本',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 16),
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '当前 v${r.current}'
+                  '${rel == null ? '' : '  ·  线上 v${rel.version}'}',
+                  style: const TextStyle(fontSize: 12, color: Colors.white60),
+                ),
+                if (r.error != null) ...[
                   const SizedBox(height: 8),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 200),
-                    child: SingleChildScrollView(
-                      child: SelectableText(
-                        rel.summary(),
-                        style: const TextStyle(
-                            fontSize: 11.5,
-                            height: 1.45,
-                            color: Colors.white70),
+                  Text(r.error!,
+                      style: const TextStyle(fontSize: 12.5, height: 1.4)),
+                  const SizedBox(height: 6),
+                  const Text('越狱主流程不受影响，可以继续用当前版本。',
+                      style: TextStyle(fontSize: 11.5, color: Colors.white38)),
+                ],
+                if (r.hasUpdate) ...[
+                  if (rel!.summary().isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 200),
+                      child: SingleChildScrollView(
+                        child: SelectableText(
+                          rel.summary(),
+                          style: const TextStyle(
+                              fontSize: 11.5,
+                              height: 1.45,
+                              color: Colors.white70),
+                        ),
                       ),
                     ),
+                  ],
+                  const SizedBox(height: 8),
+                  Text(
+                    rel.apkSize > 0
+                        ? '安装包 ${formatBytes(rel.apkSize)}，在 Release 页面下载'
+                        : 'APK 还在上传（刚发的 Release 要等 CI 构建完），稍后再看',
+                    style: const TextStyle(fontSize: 11, color: Colors.white38),
+                  ),
+                  const SizedBox(height: 10),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: noRemind,
+                    onChanged: (v) => setDlg(() => noRemind = v ?? false),
+                    title: const Text('不再提醒',
+                        style: TextStyle(fontSize: 12.5)),
+                    subtitle: const Text('以后不自动弹更新窗，手动「检查更新」仍可查看',
+                        style: TextStyle(fontSize: 11)),
                   ),
                 ],
-                const SizedBox(height: 8),
-                Text(
-                  rel.apkSize > 0
-                      ? '安装包 ${formatBytes(rel.apkSize)}，在 Release 页面下载'
-                      : 'APK 还在上传（刚发的 Release 要等 CI 构建完），稍后再看',
-                  style: const TextStyle(fontSize: 11, color: Colors.white38),
-                ),
               ],
-            ],
+            ),
           ),
+          actions: [
+            if (r.error != null)
+              TextButton(
+                onPressed: () {
+                  Navigator.of(ctx2).pop();
+                  _checkUpdate(manual: true);
+                },
+                child: const Text('重试'),
+              ),
+            if (r.hasUpdate)
+              TextButton(
+                onPressed: () {
+                  skip = true;
+                  Navigator.of(ctx2).pop();
+                },
+                child: const Text('跳过此版本'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx2).pop(),
+              child: Text(r.hasUpdate ? '稍后' : '关闭'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Navigator.of(ctx2).pop();
+                _openReleasePage(rel);
+              },
+              child: Text(r.hasUpdate ? '去下载' : '打开发布页'),
+            ),
+          ],
         ),
-        actions: [
-          if (r.error != null)
-            TextButton(
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                _checkUpdate(manual: true);
-              },
-              child: const Text('重试'),
-            ),
-          if (r.hasUpdate)
-            TextButton(
-              onPressed: () {
-                skip = true;
-                Navigator.of(ctx).pop();
-              },
-              child: const Text('跳过此版本'),
-            ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text(r.hasUpdate ? '稍后' : '关闭'),
-          ),
-          FilledButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              _openReleasePage(rel);
-            },
-            child: Text(r.hasUpdate ? '去下载' : '打开发布页'),
-          ),
-        ],
       ),
     );
     if (skip && rel != null) await _skipUpdateVersion(rel.version);
+    if (noRemind != _updateNoRemind) await _setUpdateNoRemind(noRemind);
   }
 
   /// 「跳过此版本」：记在 App 私有 prefs（和选项同一套），下次开机不再自动弹这个版本
@@ -1114,6 +1160,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _updateSkipped = version;
     await ShizukuShell.setPref('update.skip', version);
     chain.addLog('[update] 已跳过 v$version（手动「检查更新」仍会提示）');
+    if (mounted) setState(() {});
+  }
+
+  /// 「不再提醒」：记在 App 私有 prefs（update.noAutoRemind）。
+  /// 与「跳过此版本」不同：勾上后以后都不再自动弹更新窗（手动「检查更新」仍可查看）；
+  /// 随时可以在手动检查的弹窗里取消勾选恢复自动提醒。
+  Future<void> _setUpdateNoRemind(bool value) async {
+    _updateNoRemind = value;
+    await ShizukuShell.setPref('update.noAutoRemind', value ? '1' : '0');
+    chain.addLog(value
+        ? '[update] 已开启「不再提醒」：以后不再自动弹更新窗（手动「检查更新」仍可查看）'
+        : '[update] 已关闭「不再提醒」：有新版本会再次自动弹窗');
     if (mounted) setState(() {});
   }
 
@@ -1130,13 +1188,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// 选项里「检查更新」那一行的副标题
   String _updateHint() {
-    if (_updateBusy) return '正在检查 GitHub 上的最新版本…';
+    if (_updateBusy) return '正在检查…';
+    final flags = [
+      if (!chain.optUpdateCheck) '启动时检查已关',
+      if (_updateNoRemind) '不再自动弹窗',
+    ];
+    final off = flags.isEmpty ? '' : '（${flags.join('；')}）';
     final u = _update;
-    if (u == null) {
-      final off = chain.optUpdateCheck ? '' : '（启动时检查已关）';
-      return '当前 v$kAppVersion$off · 点这里查 GitHub 最新 Release';
-    }
-    return u.statusLine;
+    if (u == null) return '当前 v$kAppVersion$off';
+    return '${u.statusLine}$off';
   }
 
   Future<void> _showOptions() async {
@@ -1273,29 +1333,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       },
                     ),
                   ),
+                  // 和上面的开关一样：标题 + 说明在左，控件在右（同一行）。
+                  // 原来是 4 个挤一排的 SegmentedButton，既占整行又挤。
                   ListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     title: const Text('温度闸强度', style: TextStyle(fontSize: 14)),
                     subtitle: Text(chain.optTempGate.desc,
                         style: const TextStyle(fontSize: 11)),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: SegmentedButton<TempGate>(
-                      style: const ButtonStyle(
-                        visualDensity: VisualDensity.compact,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      segments: const [
-                        ButtonSegment(value: TempGate.light, label: Text('轻度')),
-                        ButtonSegment(value: TempGate.normal, label: Text('中等')),
-                        ButtonSegment(value: TempGate.strict, label: Text('重度')),
-                        ButtonSegment(value: TempGate.off, label: Text('关闭')),
+                    trailing: DropdownButton<TempGate>(
+                      value: chain.optTempGate,
+                      isDense: true,
+                      underline: const SizedBox.shrink(),
+                      borderRadius: BorderRadius.circular(8),
+                      style: const TextStyle(fontSize: 13),
+                      items: [
+                        for (final g in TempGate.values)
+                          DropdownMenuItem<TempGate>(
+                            value: g,
+                            child: Text(g.title),
+                          ),
                       ],
-                      selected: {chain.optTempGate},
-                      onSelectionChanged: (sel) async {
-                        await chain.setOptions(tempGate: sel.first);
+                      onChanged: (g) async {
+                        if (g == null) return;
+                        await chain.setOptions(tempGate: g);
                         if (ctx2.mounted) setSt(() {});
                       },
                     ),
@@ -1416,6 +1477,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       Navigator.of(ctx).pop();
                       _openRepo();
                     },
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: chain.optUpdateCheck,
+                    title: const Text('启动时检查软件更新',
+                        style: TextStyle(fontSize: 14)),
+                    onChanged: (v) async {
+                      await chain.setOptions(updateCheck: v);
+                      if (ctx2.mounted) setSt(() {});
+                    },
+                  ),
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.system_update_alt_rounded, size: 20),
+                    title: const Text('检查更新', style: TextStyle(fontSize: 14)),
+                    subtitle: Text(_updateHint(),
+                        style: const TextStyle(fontSize: 11)),
+                    trailing: _updateBusy
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.refresh_rounded, size: 18),
+                    onTap: _updateBusy
+                        ? null
+                        : () {
+                            Navigator.of(ctx).pop();
+                            _checkUpdate(manual: true);
+                          },
                   ),
                   ListTile(
                     dense: true,
