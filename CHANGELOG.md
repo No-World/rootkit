@@ -1,5 +1,43 @@
 # 变更记录
 
+## 未发布 — KernelSU v3.3.1（32680）装载对齐（`shell_su_adb_only`）
+
+- **★ ⑥ 加载参数对齐 KernelSU v3.3.1：`allow_shell=1 force_feature=shell_su_adb_only:0`**：
+  v3.3.1（#3882）新增 feature `shell_su_adb_only`（内核默认关、管理器设置可开）——打开后 uid 2000 调 `su`
+  还要能沿 `real_parent` 追溯到 adbd 或 ksu 域祖先；Shizuku 是「从 adb shell 启动后脱离 adbd」的守护进程，
+  会被拦死（⑧ su 失败）。本仓库 `allow_shell=1` 本来就是给 shell 授 root，故加载时用 v3.3.1 的
+  `force_feature`（#3878）强制把它关掉（管理器/ksud 侧显示 forced，`SET_FEATURE` 返 `-EPERM`）。
+  · 64560 回退路径：`./ml2 ksu_run.ko "$kKsuLoadUargs"`（整串带空格作单一 argv）；
+  · 98260 路线：env 固定下发 `KSU_FORCE_FEATURES=shell_su_adb_only:0`（rk98260 拼进 finit params）；
+  · **不加 `force_feature=adb_root:1`**：它是空操作（旧 ml2 只取 argv[2]，argv[3] 丢弃）且 `adb_root`
+    是「adb root」开关、与 ⑥⑦⑧ 无关，还会锁死管理器开关（结论同 `docs/05-64560-align.md` §3）。
+- **`ml2`（`third_party/kernelsu/tools/modload.c`）修多参数被丢**：旧版只把 `argv[2]` 当 finit uargs
+  ⇒ 多个参数静默丢弃；现在把所有额外 argv 按空格拼成一个 uargs（只给一个参数 / 带引号整体写法都等价）。
+  用 WSL `aarch64-linux-gnu-gcc -O2 -static` 重编并 `gzip -9 -n`：`assets/ml2.gz` md5
+  `57af510a95712c3e9dd27283611f69c2`（未压缩 `046311e07d9524b0fcd40a8cd7169ff5`）；
+  `scripts/prepare_assets.sh` 的 ml2 改为从仓库内 `third_party/kernelsu/tools/modload.c` 编译。
+- **离线核对（KSU v3.3.1 / 32680）**：模板 `assets/ksu_template.ko` 与官方逐字节一致
+  （SHA256 `7e25d684…`、225 个具名 UND；host 用离线表跑 `ksupatch` = 225/225、`missing=0`）；
+  模板 `.modinfo` 是 `6.12.76-4k` 但带空 `__versions` 段（`sh_size=0`）⇒ 内核
+  `same_magic(..., has_crcs=true)` 忽略 release 前缀，不改 vermagic 也能在 6.12.58 上加载
+  （PR#16 的 ksupatch vermagic 改写是双保险）；`ksud install --libadbroot … --data-path …` 参数、
+  `sucompat` 的 `/system/bin/su`→`/data/adb/ksud`、管理器包名 `me.weishu.kernelsu`、`.ui.MainActivity`
+  均与 v3.3.1 对齐；`/sys/module/kernelsu` 缺失是 KSU LKM 主动 `kobject_del()` 隐藏（日志文案已纠正）；
+  管理器版本匹配改为 UAPI（本版 UAPI=5），日志/文案补 `32680`。
+- **`lib/version.dart`**：新增 `kKsuManagerVersionCode = 32680`、`kKsuForceFeatures`、`kKsuLoadUargs`；
+  纠正模板注释（资产逐字节官方；运行期由 ksupatch 改写 vermagic + 绑符号）；
+  **`lib/chain98260_env.dart`** 新增 `k98260EnvKsuForceFeatures` 并在 env 里固定下发；
+  **`lib/chain.dart`** 启动日志带上 `KSU_FORCE_FEATURES`，⑧ 失败原因补 `shell_su_adb_only` 提示。
+- **单测**：新增 `test/ksu_params_test.dart`（uargs 内容 / 禁止 adb_root / 单一 argv 形态 / chain.dart 接线 /
+  `assets/ml2.gz` 为新构建 / `prepare_assets.sh` 来源）；`test/chain98260_env_test.dart` 增
+  `KSU_FORCE_FEATURES` 断言；`flutter test` 全绿（110），`flutter analyze` 无 error。
+- **文档**：新增 [`docs/07-ksu-331-adaptation.md`](docs/07-ksu-331-adaptation.md)；同步 README、
+  `docs/01` §6.1、`docs/06` env 表与判据样例、`third_party/kernelsu/{BUILD.md,README.md,tools/README.md}`。
+- **遗留**：64560 候选自加载路径的 `assets/pc` 源码在仓库外（lab `probe_cand.c`），本次不能改；
+  它仍只带 `allow_shell=1`，若管理器开了 `shell_su_adb_only`，该路径加载后 ⑧ 会被拒（回退路径会强制关）。
+  owner 后续把 lab `probe_cand.c:96` 改为单一 uargs（或多参数，新 ml2 已支持）并重编 `assets/pc` 即可同步；
+  真机验证（`su -c id`、`ksud feature get shell_su_adb_only` 的 forced）待设备空出后补。
+
 ## v1.1.0 — 2026-12-26 — CVE-2026-98260 独立路线 · 64560 优化与延迟 panic 修复 · 日志与设置页改进
 
 - **★ 新增：CVE-2026-98260 独立路线（`选项 → 路线` 可切 64560 / 98260）**（#17）：

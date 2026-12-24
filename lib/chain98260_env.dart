@@ -17,6 +17,8 @@
 /// ksu_load.log, finit.log}`（改了路径二进制找不到文件）。
 library;
 
+import 'version.dart' show kKsuForceFeatures;
+
 /// 设备侧目录（与 64560 路线共用 /data/local/tmp/rk；§177 起 98260 的全部资产都在这里）
 const String k98260RkDir = '/data/local/tmp/rk';
 
@@ -94,9 +96,13 @@ const String k98260EnvKsuEnable = 'KSU_ENABLE';
 
 /// §177 定稿的「启用 su」env（默认 1）：`SU_ENABLE=0` ⇒ rk98260 不做 su 验证，并执行
 /// `ksud feature set su_compat 0`（不启用 sucompat）；开（默认）时不下发。
-/// 注：§177 另有 `KSU_MODE`（默认 install；late-load 回旧行为）、`KSU_FORCE_FEATURES`（默认空，
-/// 拼进 finit params 的 force_feature=…）——本 App 不设（用默认）。
+/// 注：§177 另有 `KSU_MODE`（默认 install；late-load 回旧行为）——本 App 不设（用默认）。
+/// `KSU_FORCE_FEATURES` 会拼进 finit params 的 `force_feature=…`；本 App 固定下发
+/// [kKsuForceFeatures]（3.3.1 的 `shell_su_adb_only:0`），语义与 64560 路线一致。
 const String k98260EnvSuEnable = 'SU_ENABLE';
+
+/// KSU `force_feature` 列表的 env 键（rk98260 拼成 `allow_shell=1 force_feature=%s`）
+const String k98260EnvKsuForceFeatures = 'KSU_FORCE_FEATURES';
 
 /// 98260 路线参数（默认 = §176 验证过的那套：P373–P379 5/5 全链）
 class Chain98260Params {
@@ -197,6 +203,9 @@ Map<String, String> chain98260EnvMap({
       // 「启用 su」（§177 `SU_ENABLE`）关时下发 `SU_ENABLE=0`（rk98260 不做 su 验证 +
       // `ksud feature set su_compat 0`）；开时不下发。
       if (!p.suEnabled) k98260EnvSuEnable: '0',
+      // KernelSU v3.3.1 的 shell_su_adb_only：强制关掉，避免管理器打开它后
+      // 脱离 adbd 的 shell（rk98260/Shizuku 就是）调 su 被内核拒绝。
+      k98260EnvKsuForceFeatures: kKsuForceFeatures,
     };
 
 /// 设备侧 env 串（`k=v` 以空格分隔；值里不含空格）

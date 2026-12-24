@@ -44,7 +44,7 @@ KSU 加载成功后自动跳转 KernelSU。
 ④ 指针写 cap_effective    （`3:cred+0x38:cred+0x40`；值节点改挂同一 cred 的全零 cap 区 `cred+0x30` 当哑节点
                           （`P645_PTRW_TERM`，默认开）⇒ 收尸时 `leftmost` 归零、不进颜色回溯 ⇒ 不再有延迟 panic）
 ⑤ 加载模块 → uid=0       （候选自己 finit_module；模块做 uid=0 + 全 caps + 恢复 selinux initialized + 起 5556 root shell）
-⑥ 补丁 + 加载 KernelSU   （ksupatch 写 kallsyms 绝对地址 + ml2 装载 LKM，allow_shell=1）
+⑥ 补丁 + 加载 KernelSU   （ksupatch 写 kallsyms 绝对地址 + ml2 装载 LKM；uargs：allow_shell=1 + 强制关 3.3.1 的 shell_su_adb_only）
 ⑦ su 验证 · 跳转         （su -c id 通过 → 自动打开 KernelSU；成功后状态变为「越狱成功」）
 ```
 
@@ -64,8 +64,12 @@ KSU 加载成功后自动跳转 KernelSU。
     但也只限已验证过的机型 —— 同镜像不等于同内存布局，能跑通要实测；
   - 想支持别的内核，按 [§6 适配其他内核](#6-适配其他内核换机型--换内核版本) 重做 5 项标定；
 - **Shizuku** 已安装并运行（无线调试启动；重启后需重新启动）；
-- **KernelSU 管理器 App 必须已安装：`v3.3.1`**
+- **KernelSU 管理器 App 必须已安装：`v3.3.1`（versionCode 32680）**
   （与本仓库 `assets/ksu_template.ko.gz` 同源；版本不同时 App 只在日志里警告，但可能对不上协议）。
+  v3.3.1 起内核把管理器包名固定为 `me.weishu.kernelsu`（改包名/重打包的不再被识别），版本匹配按 UAPI；
+  v3.3.1 新增的 `shell_su_adb_only`（设置页「限制 Shell 仅可通过 ADB 获取 Root」）若打开，会让 Shizuku
+  这类脱离 adbd 的 shell 调 `su` 被拒 —— ⑥ 回退路径与 98260 路线加载时用 `force_feature=shell_su_adb_only:0`
+  强制关掉它；64560 自加载路径（`assets/pc` 内置参数）暂只带 `allow_shell=1`，若 ⑧ 失败先关掉该开关。
   **`su` 是这个管理器释放到 `/data/adb/ksu/bin` 的**，没装它 → 模块能加载、⑧ 一定没有 `su`。
   环境检查会先探测：没装就直接拦下并提示，不会白跑几分钟。
   **不需要点管理器里的「安装/修复」**——那是解锁后改 boot.img 的注入流程，与本路径无关：
@@ -146,7 +150,7 @@ cp android/key.properties.example android/key.properties    # 填自己的 keyst
 - 中途设备若 panic 重启：历史上是「命中后 5–9 分钟的延迟崩溃」（issue #14，**2026-12-25 已修**：
   `P645_PTRW_TERM` 哑节点终止链）；现在还剩的 panic 是「**命中后落位失败**」（回收没抢到那页，
   见 `docs/04-benchmark.md` 的 ~19%/shot）。App 会提示"设备重启，需重新启动 Shizuku"。
-- 成功后：`su` 可用（`allow_shell=1`，shell 免审批），App 自动跳到 KernelSU；
+- 成功后：`su` 可用（`allow_shell=1` + 强制关 `shell_su_adb_only`，shell 免审批），App 自动跳到 KernelSU；
   KSU 面板会显示「工作中 [越狱模式]」。
 - 同一个 boot 内重复运行：模块名会随机化（`pwn4` → `pwnX`），避免 EEXIST。
 
@@ -242,9 +246,13 @@ python3 scripts/mk_symtab.py kallsyms_<ver>.txt assets/kallsyms_<ver>.bin.gz
 
 **⑤ KernelSU LKM 绑定**（⑥）
 
-两条路：
-- **官方 LKM + `ksupatch`**（本项目在用）：`ksupatch` 把 `.ko` 里的符号重定位改成 kallsyms 绝对地址，
-  `ml2` 再 `finit_module`；需 root 才能读 `/proc/kallsyms`；
+- **官方 LKM + `ksupatch`**（本项目在用）：`ksupatch` 把 `.ko` 里 225 个 UND 符号改成 kallsyms 绝对地址
+  （PR#16 起还会把 `.modinfo` 的 vermagic 改写成目标内核 release + 修 SHN_XINDEX）；`ml2` 再 `finit_module`，
+  uargs 为 `allow_shell=1 force_feature=shell_su_adb_only:0`（带空格整体作为一个参数；`ml2` 也支持多个 argv 自动拼接）；
+  需 root 才能读 `/proc/kallsyms`（或用 `--table` 离线表 + slide）；
+- **为什么 6.12.76 的模板能在 6.12.58 上装**：官方 v3.3.1 LKM 带一个空 `__versions` 段（段存在、`sh_size=0`），
+  内核 `same_magic(..., has_crcs=true)` 会忽略 vermagic 空格前的 release 只比较后缀，故不改 vermagic 也能加载；
+  `ksupatch` 的 vermagic 改写是双保险。细节见 [docs/07-ksu-331-adaptation.md](docs/07-ksu-331-adaptation.md)。
 - **改 vermagic 直接装**：`.modinfo` 段可搬移重写，但 MODVERSIONS CRC 必须与目标内核一致，否则 `invalid module format`。
 
 ### 6.2 验证顺序（别跳步）
@@ -282,7 +290,7 @@ python3 scripts/mk_symtab.py kallsyms_<ver>.txt assets/kallsyms_<ver>.bin.gz
 | flutter_svg | ^2.1.0 | https://github.com/dnfield/flutter_svg |
 | Shizuku API / Provider | 13.1.5 | https://github.com/RikkaApps/Shizuku-API |
 | Shizuku（App，需用户安装） | 13.x | https://github.com/RikkaApps/Shizuku |
-| KernelSU（LKM 模板） | v3.3.1（官方 6.12.76 LKM，改写 vermagic 后使用） | https://github.com/tiann/KernelSU |
+| KernelSU（LKM 模板） | v3.3.1 / 32680（官方 6.12.76 LKM；资产逐字节官方，运行期 ksupatch 改写 vermagic + SHN_ABS 绑定） | https://github.com/tiann/KernelSU |
 | Android Gradle Plugin / SDK | minSdk 26 · targetSdk 34 | https://android.googlesource.com/platform/tools/base/ |
 
 ### 素材 / 规范
@@ -319,6 +327,7 @@ CI `build-debug` 绿了才合并。发版 = 合并进 `main` → 打 tag → 发
 | [`docs/04-benchmark.md`](docs/04-benchmark.md) | **实测基准**：160+ 发参数 A/B（管道页预算、喷页量、delete 线程、阈值）、成功率/panic 统计、可复现命令与判定口径，以及「温度因素被数据推翻」的更正记录 |
 | [`docs/05-64560-align.md`](docs/05-64560-align.md) | 64560 优化合入主线（P1-9 / P1-11 / P1-10）：x645 的真实源码是 `exploit_64560_arw.c`、三项对齐、资产重编 md5、`force_feature` 为何不传、2026-12-24 真机验证结果 |
 | [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md) | **CVE-2026-98260 独立路线**：为什么独立而不是替换 64560、打包的 8 个资产、Shizuku 下的执行命令/参数、日志判据与阶段/进度、失败归因/提示表、真机验证清单 |
+| [`docs/07-ksu-331-adaptation.md`](docs/07-ksu-331-adaptation.md) | **KernelSU v3.3.1（32680）装载对齐**：资产/符号/vermagic/UAPI/包名核对、`shell_su_adb_only` 与 `force_feature` 的结论（不加 `adb_root`）、`ml2` 多参数修复、真机验证清单 |
 
 ## 许可证
 

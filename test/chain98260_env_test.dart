@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rootkit/chain98260_env.dart';
+import 'package:rootkit/version.dart' show kKsuForceFeatures;
 
 /// CVE-2026-98260 路线（ONE_SHOT）的设备侧 env / 命令 / 资产清单测试（纯字符串逻辑，离线）。
 ///
@@ -224,6 +225,17 @@ void main() {
           chain98260Env(tag: tag, p: const Chain98260Params(suEnabled: false)));
       expect(kv[k98260EnvSuEnable], '0');
       expect(kv.containsKey(k98260EnvKsuEnable), isFalse);
+    });
+
+    test('KSU_FORCE_FEATURES 固定下发 shell_su_adb_only:0（与 64560 路线同源）', () {
+      final kv = kvOf(chain98260Env(tag: tag));
+      expect(k98260EnvKsuForceFeatures, 'KSU_FORCE_FEATURES');
+      expect(kKsuForceFeatures, 'shell_su_adb_only:0');
+      expect(kv[k98260EnvKsuForceFeatures], kKsuForceFeatures);
+      expect(
+          chain98260LaunchCmd(tag: tag)
+              .contains('KSU_FORCE_FEATURES=shell_su_adb_only:0'),
+          isTrue);
     });
 
     test('启动命令也带上（只在开关非默认时）', () {

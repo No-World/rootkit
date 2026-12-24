@@ -41,7 +41,9 @@
 
 - `tools/ksupatch.c`（MIT）把 LKM 的 UND 符号改成目标内核
   `/proc/kallsyms` / 离线符号表里的绝对地址（`SHN_ABS`）；
-- `tools/modload.c`（MIT）调用 `finit_module` 加载（产物名 `ml2`）。
+- `tools/modload.c`（MIT）调用 `finit_module` 加载（产物名 `ml2`，支持多个参数拼成 uargs）；
+- 加载时 uargs 为 `allow_shell=1 force_feature=shell_su_adb_only:0`（KernelSU v3.3.1 的
+  `shell_su_adb_only` 强制关闭；不强制 `adb_root`），见 `docs/07-ksu-331-adaptation.md`。
 
 这两个工具是 RootKit 的原创代码，不是 KernelSU 的一部分；它们只负责在设备上
 把官方 LKM 适配到目标内核。`tools/koquery.c`（读取 `.ko` 的 vermagic /
