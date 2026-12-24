@@ -1,3 +1,6 @@
 # KernelSU GPL source: keep LF so kernel build scripts work on Linux.
 third_party/kernelsu/** text eol=lf
 assets/third_party/kernelsu/** text eol=lf
+# MagicRoot ko_patch (AGPL): keep LF for source/notice consistency.
+third_party/magicroot/** text eol=lf
+assets/third_party/magicroot/** text eol=lf

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io' show IOSink;
 import 'dart:convert';
-import 'dart:io' show File, FileMode, gzip;
+import 'dart:io' show File, FileMode, FileSystemException, gzip;
 import 'dart:typed_data';
 import 'dart:math';
 
@@ -11,6 +11,9 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'version.dart';
 
 import 'calib.dart';
+import 'chain98260_env.dart';
+import 'chain98260_log.dart';
+import 'known_kernels.dart';
 import 'shizuku.dart';
 import 'x645_env.dart';
 
@@ -42,7 +45,26 @@ enum TempGate {
       i >= 0 && i < TempGate.values.length ? TempGate.values[i] : TempGate.normal;
 }
 
-enum StageId { env, permissive, probe, phase1, phase2, root, ksu, verify }
+/// 阶段 ID。64560 路线用前 8 个；98260 路线是全链一发（ONE_SHOT），
+/// 用 `env → uaf → cap16 → ksu → verify` 这 5 个。
+enum StageId {
+  env,
+  permissive,
+  probe,
+  phase1,
+  phase2,
+  root,
+  ksu,
+  verify,
+  uaf,
+  cap16,
+}
+
+/// 两条路线（**独立路线**，见 docs/06-cve-2026-98260-route.md）
+///   · c64560：原 8 阶段链（默认，保留可切换/回退）
+///   · c98260：CVE-2026-98260 ONE_SHOT 一发全链（uid0+enforce=0+cap16 → slide → ko_patch →
+///     finit(module.ko) → finit(kernelsu) → ksud late-load → su）
+enum ChainRoute { c64560, c98260 }
 
 const Map<StageId, String> stageTitles = {
   StageId.env: '环境检查 · 部署资产',
@@ -55,32 +77,84 @@ const Map<StageId, String> stageTitles = {
   StageId.verify: '⑦ su 验证 · 跳转',
 };
 
+/// 98260 路线的阶段标题（同一套 StageId，标题按路线换）
+const Map<StageId, String> stageTitles98260 = {
+  StageId.env: '环境检查 · 部署 98260 资产',
+  StageId.uaf: '① 触发 UAF · 抢页（ONE_SHOT）',
+  StageId.cap16: '② uid0 + enforce=0 + cap16 → finit(module.ko)',
+  StageId.ksu: '③ 当场 slide → ko_patch → finit(KernelSU) → ksud',
+  StageId.verify: '④ su 验证（u:r:ksu:s0）',
+};
+
+/// 路线 → 阶段顺序
+const Map<ChainRoute, List<StageId>> routeStages = {
+  ChainRoute.c64560: [
+    StageId.env,
+    StageId.permissive,
+    StageId.probe,
+    StageId.phase1,
+    StageId.phase2,
+    StageId.root,
+    StageId.ksu,
+    StageId.verify,
+  ],
+  ChainRoute.c98260: [
+    StageId.env,
+    StageId.uaf,
+    StageId.cap16,
+    StageId.ksu,
+    StageId.verify,
+  ],
+};
+
 enum StageStatus { pending, running, ok, failed, skipped }
 
 class StageState {
   final StageId id;
+
+  /// 当前路线下的标题（切换路线时重建 stages 会换掉）
+  String title;
   StageStatus status = StageStatus.pending;
   int tries = 0; // 竞态尝试次数（from stage_done）
   int hits = 0; // 命中次数
   int runs = 0; // 发起轮数
   String detail = '';
 
-  StageState(this.id);
+  StageState(this.id, [String? title])
+      : title = title ?? stageTitles[id] ?? id.name;
 
-  String get title => stageTitles[id] ?? id.name;
   double get rate => tries == 0 ? 0 : hits / tries;
   bool get hasRate => tries > 0;
 }
 
 class RootChain extends ChangeNotifier {
+  RootChain({this.route = ChainRoute.c64560}) {
+    _rebuildStages();
+  }
+
+  /// 当前路线的资产数：64560 = 4 件；98260 = 8 件（含 magic/ 下的 KSU 件）
+  int get assetTotal =>
+      route == ChainRoute.c98260 ? k98260Assets.length : 4;
+
   static const String workDir = '/data/local/tmp/rk';
   final Calibration calib = Calibration();
 
   /// selinux 零写目标（由校准推出的直映射别名）
   String get selinuxAlias => calib.selinuxAliasHex;
 
-  final List<StageState> stages =
-      StageId.values.map((e) => StageState(e)).toList();
+  /// 当前路线：64560（原 8 阶段）或 98260（ONE_SHOT 一发全链，独立路线）
+  ChainRoute route;
+
+  /// 当前路线的阶段列表（`route` 改变时由 [_rebuildStages] 重建）
+  List<StageState> stages = [];
+
+  void _rebuildStages() {
+    final ids = routeStages[route] ?? routeStages[ChainRoute.c64560]!;
+    final titles =
+        route == ChainRoute.c98260 ? stageTitles98260 : stageTitles;
+    stages = [for (final id in ids) StageState(id, titles[id])];
+  }
+
   final List<String> logs = [];
   final List<String> suggestions = [];
 
@@ -111,6 +185,16 @@ class RootChain extends ChangeNotifier {
   String ksuAppVersion = '';                   // KernelSU 管理器版本（versionName）
   String lastResetType = '';                   // sys.resettype：上次关机/重启类型（abnormal:AP_S_PANIC 等）
   String devState = '';                        // 一句话设备现状（用于界面）
+
+  /// 98260 路线最近一次日志解析结果（UI / 建议用）
+  C98260Report? report98260;
+
+  /// 98260 路线本次的 TAG（cab_<TAG>.log 文件名）；结束后仍保留，方便查日志
+  String tag98260 = '';
+
+  /// 98260 运行期间实时进度的去重签名 / 实时读取告警只打一次
+  String _liveSig98260 = '';
+  bool _liveWarned98260 = false;
   Timer? _healthTimer;                        // 5s 主动刷新状态区
   bool _healthBusy = false;                   // 防重入
 
@@ -198,12 +282,22 @@ class RootChain extends ChangeNotifier {
     if (r2 != null) optReady = r2 == '1';
     final s2 = await ShizukuShell.getPref('opt.readySec');
     if (s2 != null) optReadySec = int.tryParse(s2) ?? 60;
+    final t2 = await ShizukuShell.getPref('opt.route');
+    if (t2 != null) {
+      final r = (int.tryParse(t2) ?? 0) == 1
+          ? ChainRoute.c98260
+          : ChainRoute.c64560;
+      if (r != route) {
+        route = r;
+        _rebuildStages();
+      }
+    }
     notifyListeners();
   }
 
   Future<void> setOptions({bool? wifiOff, bool? tap, bool? stayOn, bool? cleanup,
       bool? killBg, TempGate? tempGate, bool? dim, ParamSet? paramSet,
-      bool? updateCheck, bool? ready, int? readySec}) async {
+      bool? updateCheck, bool? ready, int? readySec, ChainRoute? route}) async {
     if (wifiOff != null) {
       optWifiOff = wifiOff;
       await ShizukuShell.setPref('opt.wifiOff', wifiOff ? '1' : '0');
@@ -248,6 +342,12 @@ class RootChain extends ChangeNotifier {
     if (dim != null) {
       optDim = dim;
       await ShizukuShell.setPref('opt.dim', dim ? '1' : '0');
+    }
+    if (route != null && route != this.route) {
+      this.route = route;
+      _rebuildStages();
+      await ShizukuShell.setPref(
+          'opt.route', route == ChainRoute.c98260 ? '1' : '0');
     }
     _advice();
     notifyListeners();
@@ -534,7 +634,9 @@ class RootChain extends ChangeNotifier {
   ///   模块加载成功也不会有 su，跑到 ⑧ 必失败（浪费 3–6 分钟）。
   /// - 管理器版本与模板不同 ⇒ 只警告（多数 3.3.x 兼容），但要在日志里看得见。
   /// - `/data/adb/ksu` 不存在 ⇒ 只提示：它要等模块加载后、管理器被打开一次才会被创建。
-  Future<void> _preflight() async {
+  /// [requireManager] 64560 路线必须装管理器（su 由它释放）；
+  /// 98260 路线（ksud late-load 自己装 su）只警告、不拦。
+  Future<void> _preflight({bool requireManager = true}) async {
     final r = await ShizukuShell.run(
         'echo APP=\$(pm list packages 2>/dev/null | grep -c me.weishu.kernelsu)'
         '; echo VER=\$(dumpsys package me.weishu.kernelsu 2>/dev/null | sed -n "s/.*versionName=//p" | head -1)'
@@ -594,14 +696,21 @@ class RootChain extends ChangeNotifier {
     }
 
     if (!ksuAppInstalled) {
-      _stage(StageId.env, StageStatus.failed, detail: '未安装 KernelSU 管理器');
-      lastError = '未安装 KernelSU 管理器（me.weishu.kernelsu）v$kKsuManagerVersion。'
-          'su 由管理器释放，不装它整条链到 ⑧ 必失败：先装 KernelSU v$kKsuManagerVersion '
-          '并打开一次，再回到本页点开始。';
-      _log('[pre] ✗ 缺少 KernelSU 管理器 ⇒ 停止（否则 ⑧ 一定没有 su）');
-      _advice();
-      _stop = true;
-      return;
+      if (requireManager) {
+        _stage(StageId.env, StageStatus.failed, detail: '未安装 KernelSU 管理器');
+        lastError = '未安装 KernelSU 管理器（me.weishu.kernelsu）v$kKsuManagerVersion。'
+            'su 由管理器释放，不装它整条链到 ⑧ 必失败：先装 KernelSU v$kKsuManagerVersion '
+            '并打开一次，再回到本页点开始。';
+        _log('[pre] ✗ 缺少 KernelSU 管理器 ⇒ 停止（否则 ⑧ 一定没有 su）');
+        _advice();
+        _stop = true;
+        return;
+      }
+      _log('[pre] ⚠ 未安装 KernelSU 管理器（me.weishu.kernelsu）v$kKsuManagerVersion：'
+          '98260 链仍可跑（su 由 ksud late-load 释放到 /system/bin/su），'
+          '但越狱后要用面板管理权限请装它并打开一次');
+      suggestions
+          .add('未安装 KernelSU 管理器：98260 链能拿到 su，但管理器面板需要它（v$kKsuManagerVersion）');
     }
     if (ksuAppVersion.isNotEmpty && ksuAppVersion != kKsuManagerVersion) {
       _log('[pre] ⚠ 管理器 v$ksuAppVersion ≠ 模板 v$kKsuManagerVersion：'
@@ -785,6 +894,10 @@ class RootChain extends ChangeNotifier {
   }
 
   void _advice() {
+    if (route == ChainRoute.c98260) {
+      _advice98260();
+      return;
+    }
     suggestions.clear();
     final env = _byId[StageId.env]!;
     final perm = _byId[StageId.permissive]!;
@@ -840,6 +953,98 @@ class RootChain extends ChangeNotifier {
       suggestions.add(running
           ? '正在执行，保持屏幕常亮；单轮约 3–5 分钟。'
           : '点「开始越狱」：先拿 root，再自动装 KernelSU。');
+    }
+    notifyListeners();
+  }
+
+  /// 98260 路线的建议（失败面分得很细，每条都给下一步动作）
+  void _advice98260() {
+    suggestions.clear();
+    final rep = report98260;
+    if (alreadyRooted) {
+      suggestions.add('设备已越狱：可直接点「KernelSU」打开管理面板；如需撤销，右上角「重启」正常重启即可。');
+      notifyListeners();
+      return;
+    }
+    if (!shizukuOk) {
+      suggestions.add('先授权 Shizuku（打开 Shizuku → 无线调试启动 → 回到本页点「授权」）。');
+    }
+    final env = _byId[StageId.env];
+    if (env != null && env.status == StageStatus.failed) {
+      suggestions.add('98260 资产部署/环境检查失败：看日志 [98260] / [env] 行（Shizuku 在线？/data/local/tmp 可写？）；'
+          '若提示内核不支持：98260 路线仅验证过 6.12.58 那个内核镜像。');
+    }
+    if (rep != null && !rep.success && !rep.finished && !running) {
+      suggestions.add('上次 98260 运行未正常结束（日志不完整）——可能被停止、Shizuku 通道断开或设备重启；'
+          '看日志末尾 / 重启后重跑。');
+    }
+    if (rep != null && !rep.success && rep.finished) {
+      final v = rep.verdictCode;
+      if (v == C98260Verdict.miss) {
+        suggestions.add('98260：${rep.attempts.length} 发全部没抢到页（page_freed=0）——'
+            '重启到干净 boot（Enforcing、load ≤ 25、无 kernelsu）后重试；'
+            '运行期间不要操作手机、不要跑 adb shell 轮询。');
+      } else if (v == C98260Verdict.foreign) {
+        final who = rep.attempts
+            .where((a) => a.foreignSteal)
+            .map((a) => a.foreignDesc)
+            .where((s) => s.isNotEmpty)
+            .join('; ');
+        suggestions.add('98260：命中后被别的进程抢走目标页（$who）——'
+            '这是 §176 定下的主因：cabb 的旧看门狗/外部 adb shell 都会抢；'
+            '确认 PURITY_MIN=0（跳过看门狗）且运行期间没人跑 shell，然后重启再跑。');
+      } else if (v == C98260Verdict.half) {
+        suggestions.add('98260：只有 half-fallback 半页命中（enforce 仍 1 / cap16=0）——'
+            '§176 实测 half 命中 0/7 成功；重启后重跑，不要用 CAB_WATCHDOG=1。');
+      } else if (v == C98260Verdict.cap16) {
+        suggestions.add('98260：已拿到 enforce=0 + uid0，但 cap16=0（命中到 RZERO/SELINUX 槽，不是 CRED2 槽）——'
+            '重启后重跑（ONE_SHOT 三槽中只 free 了 1/3；多发几次能碰到 CRED2）。');
+      } else if (v == C98260Verdict.enforce) {
+        suggestions.add('98260：有 page_freed=1 但 enforce 仍 1（模板写没落地/被抢）——'
+            '重启后重跑；看日志 [judge]/[anchor] 行确认是否被外人抢页。');
+      } else if (v == C98260Verdict.ksuSlide) {
+        suggestions.add('98260：cap16 已到但 KSU 段没跑（ksu_load.log 无 KSU_SLIDE）——'
+            '看 finit.log / 日志是否被截断；确认 /data/local/tmp/magic/syms_61258.txt 在位（226 行）。');
+      } else if (v == C98260Verdict.ksuPatch) {
+        suggestions.add('98260：ko_patch 失败（KO_PATCH_RC=${rep.ksu.koPatchRc ?? '?'}，'
+            'PATCHED=${rep.ksu.patched ?? '?'} MISSING=${rep.ksu.missing ?? '?'}）——'
+            '看 ksu_load.log 的 ERR= 行；确认 /data/local/tmp/magic/{ko_patch,ksu-template.ko,syms_61258.txt} 就位。');
+      } else if (v == C98260Verdict.ksuFinit) {
+        final e = rep.ksu.finitErrno;
+        suggestions.add('98260：finit_module(KernelSU) 失败（rc=${rep.ksu.finitRc ?? '?'} errno=${e ?? '?'}）——'
+            '${e == 8 ? 'errno=8(ENOEXEC)：vermagic/slide 不对（ko_patch 或 syms 表不匹配）' : e == 17 ? 'errno=17(EEXIST)：已加载，幂等' : '看 ksu_load.log'}。');
+      } else if (v == C98260Verdict.ksuMods) {
+        suggestions.add('98260：KSU_FINIT 返回 ok 但 /proc/modules 里没有 kernelsu（KSU_MODS=0）——'
+            '看 ksu_load.log 与 dmesg；重启后重跑。');
+      } else if (v == C98260Verdict.ksuLate) {
+        suggestions.add('98260：kernelsu 已 Live 但 ksud late-load 失败（KSU_LATE_RC=${rep.ksu.lateRc ?? '?'}）——'
+            '看 ksu_load.log 末尾；确认 /data/local/tmp/magic/ksud_kernelsu.manager 在位。');
+      } else if (v == C98260Verdict.su) {
+        suggestions.add('98260：kernelsu 已 Live，但 su 验证未过——'
+            '打开 KernelSU 管理器一次（让 sucompat 释放 su），或重启后重跑；'
+            '看 ksu_load.log 里的 SU_ID_RC / SU_CTX_RC。');
+      }
+    }
+    final t = int.tryParse(health['T'] ?? '');
+    if (t != null && t > 45000) {
+      suggestions.add('机身偏热（${(t / 1000).toStringAsFixed(1)}°C）：命中率会明显下降，建议停一会儿降温。');
+    }
+    if (health['E'] == 'Permissive') {
+      suggestions.add('当前是 Permissive（上次运行残留）：98260 链要求干净 boot——'
+          '先点右上角「重启」做一次正常重启再跑（Enforcing + 无 kernelsu + load ≤ 25）。');
+    }
+    if (health['L'] != null &&
+        (num.tryParse(health['L']!.split(RegExp(r'\s+')).first) ?? 0) > 25) {
+      suggestions.add('当前 load 偏高（${health['L']}）：命中率会下降，建议重启后再跑（§176：干净 boot load ≤ 25）。');
+    }
+    if (optWifiOff) {
+      suggestions.add('已开启「飞行模式」：重启后要重新打开 WiFi/无线调试才能启动 Shizuku。');
+    }
+    if (suggestions.isEmpty) {
+      suggestions.add(running
+          ? '98260 正在执行（运行期间不要操作手机/不要跑 adb shell，外来分配会抢走目标页）。'
+          : '98260 路线（ONE_SHOT）：点「开始越狱」一发全链：uid0+enforce=0+cap16 → slide/ko_patch'
+              ' → finit(KSU) → ksud → su。');
     }
     notifyListeners();
   }
@@ -1082,8 +1287,15 @@ class RootChain extends ChangeNotifier {
     notifyListeners();
 
     // 心跳：更新耗时/保持屏幕
-    _heartbeat = Timer.periodic(const Duration(seconds: 20), (_) async {
+    // ★ 98260 路线：运行期间**不能** spawn 任何 shell（§176：外部进程的 mm_page_alloc 会抢走
+    //   刚 free 的棋标页，直接造成 cap16=0）。所以这里只刷新 UI，不调 Shizuku。
+    _heartbeat = Timer.periodic(
+        Duration(seconds: route == ChainRoute.c98260 ? 5 : 20), (_) async {
       if (!running) return;
+      if (route == ChainRoute.c98260) {
+        notifyListeners();
+        return;
+      }
       await ShizukuShell.run(_prepCmd());
       await refreshHealth(force: true);
     });
@@ -1107,6 +1319,11 @@ class RootChain extends ChangeNotifier {
         phase = '已越狱成功（无需操作）';
         _log('[verify] su 已可用：设备已越狱，本次不执行任何步骤');
         notifyListeners();
+        return; // finally 仍会收尾
+      }
+
+      if (route == ChainRoute.c98260) {
+        await _run98260Flow();
         return; // finally 仍会收尾
       }
 
@@ -1189,6 +1406,15 @@ class RootChain extends ChangeNotifier {
     _stop = true;
     phase = '正在停止…';
     notifyListeners();
+    if (route == ChainRoute.c98260) {
+      // 98260：杀 mrc34 / cabB.sh（mrc34 忽略 SIGTERM ⇒ 必须 -9）
+      await ShizukuShell.run('pkill -9 -x mrc34 2>/dev/null');
+      await ShizukuShell.run('pkill -9 -f "[c]abB.sh" 2>/dev/null');
+      _log('[stop] 已清理 mrc34 / cabB.sh');
+      await restoreOptions();
+      notifyListeners();
+      return;
+    }
     // 注意：不能用 `pkill -f x645` —— 会匹配到承载它的 `sh -c` 自身，导致后续 pkill 不执行，
     // pc/pc_run 存活并继续占用 perf fd、污染下一轮。用 -x 精确匹配进程名，并拆成多条独立命令。
     await ShizukuShell.run('pkill -9 -x x645 2>/dev/null');
@@ -1329,6 +1555,10 @@ class RootChain extends ChangeNotifier {
     await restoreLeftoverOptions();
     skipReason.clear();
     alreadyRooted = false;
+    if (route == ChainRoute.c98260) {
+      await _detectStatus98260();
+      return;
+    }
     final r = await ShizukuShell.run(
         'KSUV_CACHE="\${ksuAppVersion}"; export KSUV_CACHE; '
         r'echo ENF=$(getenforce 2>/dev/null);'
@@ -1462,6 +1692,80 @@ class RootChain extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 98260 路线的「现状」探测（字段与 64560 的 detectStatus 一致，便于状态条复用）
+  Future<void> _detectStatus98260() async {
+    final assetFiles = k98260Assets.map((a) => a.path).join(' ');
+    final r = await ShizukuShell.run(
+        r'echo ENF=$(getenforce 2>/dev/null);'
+        r' echo KSU=$(grep -c "^kernelsu " /proc/modules 2>/dev/null || echo 0);'
+        r' echo MODS=$(grep -cE "^pwn" /proc/modules 2>/dev/null || echo 0);'
+        ' echo ASSET=\$(ls $assetFiles 2>/dev/null | wc -l);'
+        r' echo SUC=$(timeout 4 su -c id -u 2>/dev/null | tr -dc 0-9 | head -c 1);'
+        r' echo UID=$(id -u);'
+        r' echo KSUAPP=$([ -n "$(pm path me.weishu.kernelsu 2>/dev/null)" ] && echo 1 || echo 0);'
+        r' echo KSUDIR=$(ls -d /data/adb/ksu 2>/dev/null | head -1);'
+        r' echo SUWHICH=$(command -v su 2>/dev/null || ls /data/adb/ksu/bin/su 2>/dev/null || echo);'
+        r' echo RESET=$(getprop sys.resettype 2>/dev/null);'
+        r' echo LOAD=$(cut -d" " -f1 /proc/loadavg 2>/dev/null);');
+    ksuAppInstalled = (RegExp(r'^KSUAPP=(\d+)', multiLine: true)
+                .firstMatch(r.out)
+                ?.group(1) ??
+            '0') !=
+        '0';
+    ksuDirReady = RegExp(r'^KSUDIR=/', multiLine: true).hasMatch(r.out);
+    suPath = RegExp(r'^SUWHICH=(\S+)', multiLine: true)
+            .firstMatch(r.out)
+            ?.group(1) ??
+        '';
+    lastResetType =
+        RegExp(r'^RESET=(\S+)', multiLine: true).firstMatch(r.out)?.group(1) ?? '';
+    final m = <String, String>{};
+    for (final line in r.out.split('\n')) {
+      final i = line.indexOf('=');
+      if (i > 0) m[line.substring(0, i).trim()] = line.substring(i + 1).trim();
+    }
+    final enf = m['ENF'] ?? '';
+    final ksu = int.tryParse(m['KSU'] ?? '0') ?? 0;
+    final mods = int.tryParse(m['MODS'] ?? '0') ?? 0;
+    final asset = int.tryParse(m['ASSET'] ?? '0') ?? 0;
+    final suc = (m['SUC'] ?? '') == '0';
+    assetsReady = asset >= k98260Assets.length;
+
+    // 终局：su 已可用 ⇒ 已越狱，整条链不用跑
+    if (suc) {
+      alreadyRooted = true;
+      final ids = routeStages[ChainRoute.c98260]!;
+      for (final id in ids) {
+        skipReason[id] = '已越狱（su 可用），无需操作';
+        _stage(id, StageStatus.skipped, detail: '已越狱（su 可用）');
+      }
+      devState = '已越狱 · su 可用'
+          '${suPath.isEmpty ? '' : '（$suPath）'} · KSU ${ksu > 0 ? '已加载' : '未加载'}';
+      phase = '已越狱成功（无需操作）';
+      _log('[status] $devState');
+      _advice();
+      notifyListeners();
+      return;
+    }
+    // kernelsu 已在 /proc/modules（但 su 还不可用）⇒ 本 boot 已跑过 98260 链的 KSU 段
+    if (ksu > 0) {
+      for (final id in const [StageId.uaf, StageId.cap16, StageId.ksu]) {
+        skipReason[id] = 'KernelSU 已加载（本 boot 已跑过 98260 链）';
+        _stage(id, StageStatus.skipped, detail: 'KernelSU 已加载');
+      }
+      phase = 'KernelSU 已加载（待 su 验证）';
+    }
+    health['E'] = enf;
+    health['G'] = '$mods';
+    health['K'] = '$ksu';
+    health['A'] = '$asset';
+    health['S'] = suPath.isNotEmpty ? '1' : '0';
+    health['L'] = m['LOAD'] ?? '';
+    devState = composeDevState();
+    _log('[status] $devState');
+    notifyListeners();
+  }
+
   /// 校准（若需要）：首次 / 换 boot / 有失败项；本 boot 已校准则直接跳过
   Future<void> _ensureCalibrated() async {
     try {
@@ -1585,6 +1889,18 @@ class RootChain extends ChangeNotifier {
       return;
     }
     _log('[clean] 清理残留：停 root shell / 删原生件与临时文件…');
+    if (route == ChainRoute.c98260) {
+      // 98260：杀掉 mrc34 / cabB.sh；删掉部署的二进制与 magic 件（日志保留）
+      await ShizukuShell.run('pkill -9 -x mrc34 2>/dev/null');
+      await ShizukuShell.run('pkill -9 -f "[c]abB.sh" 2>/dev/null');
+      final r = await ShizukuShell.run(
+          'rm -f $k98260Mrc34 $k98260CabB $k98260Tiny $k98260FinitKo '
+          '$k98260KsuReadyKo $k98260KoPatch $k98260KsuTemplate $k98260Syms $k98260Ksud '
+          '2>/dev/null; '
+          'ls $workDir $k98260MagicDir 2>/dev/null | tr "\n" " "; echo; echo CLEAN_OK');
+      _log('[clean] 剩余：${r.out.split('\n').first}');
+      return;
+    }
     // ① 停掉 5556 root shell 服务（候选进程会 fork 一个常驻服务）
     await ShizukuShell.run('pkill -9 -x pc 2>/dev/null');
     await ShizukuShell.run('pkill -9 -x x645 2>/dev/null');
@@ -1626,6 +1942,10 @@ class RootChain extends ChangeNotifier {
     // 温度直读（一次性刷新时也要有值，不能等 2s 定时器）
     final dip = readTempMc();
     if (dip > 0) health['T'] = '$dip';
+    // 资产在位探测：64560 = 4 件；98260 = 8 件（含 magic/ 下的 KSU 件）
+    final assetFiles = route == ChainRoute.c98260
+        ? k98260Assets.map((a) => a.path).join(' ')
+        : '$workDir/x645 $workDir/pc $workDir/ksupatch $workDir/ml2';
     final r = await ShizukuShell.run(
         // 温度走直读（readTempMc），这里不再读
         'echo "W=\$(dumpsys power 2>/dev/null | grep -m1 mWakefulness= | cut -d= -f2)";'
@@ -1637,7 +1957,7 @@ class RootChain extends ChangeNotifier {
         'echo "E=\$(getenforce 2>/dev/null)"'
         '; echo "G=\$(grep -cE \"^pwn\" /proc/modules 2>/dev/null || echo 0)"'
         '; echo "K=\$(grep -c \"^kernelsu\" /proc/modules 2>/dev/null || echo 0)"'
-        '; echo "A=\$(ls /data/local/tmp/rk/x645 /data/local/tmp/rk/pc /data/local/tmp/rk/ksupatch /data/local/tmp/rk/ml2 2>/dev/null | wc -l)"'
+        '; echo "A=\$(ls $assetFiles 2>/dev/null | wc -l)"'
         '; echo "S=\$(command -v su >/dev/null 2>&1 && echo 1 || ([ -x /data/adb/ksud ] && echo 1) || echo 0)"');
     var changed = false;
     for (final line in r.out.split('\n')) {
@@ -1704,7 +2024,7 @@ class RootChain extends ChangeNotifier {
         'KSU 未加载',
       ksuAppText,
       hasSu ? 'su 可用${suPath.isEmpty ? "" : "（$suPath）"}' : 'su 不可用',
-      '资产 $asset/4',
+      '资产 $asset/$assetTotal',
       if (lastResetType.toLowerCase().contains('panic')) '上次=panic 重启',
     ].join(' · ');
   }
@@ -2605,6 +2925,446 @@ class RootChain extends ChangeNotifier {
     _advice();
   }
 
+  // ---------------------------------------------------------------- 98260 路线（CVE-2026-98260，ONE_SHOT）
+  //
+  // 与 64560 的 8 阶段链是**两条独立路线**（选项里的「路线」可切换，默认 64560）。
+  // 98260 的整链都在一次 mrc34 运行里完成（一发全链）：
+  //   一次 UAF → uid0 + enforce=0 + cap_effective bit16(cap16) → 当场算 slide → ko_patch
+  //   → finit(module.ko) → finit(ksu_ready.ko) → ksud late-load → su = u:r:ksu:s0
+  // 详见 docs/06-cve-2026-98260-route.md 与 §176。
+
+  /// 98260 路线主流程：env → uaf/cap16/ksu → verify
+  Future<void> _run98260Flow() async {
+    try {
+      await _run98260Env();
+    } catch (e, st) {
+      _log('[98260 env] 异常: $e');
+      _log('$st');
+      _stage(StageId.env, StageStatus.failed, detail: '$e');
+      lastError = '$e';
+      return;
+    }
+    if (_stop || !statusOkOrSkipped(StageId.env)) return;
+    try {
+      await _run98260Chain();
+    } catch (e, st) {
+      _log('[98260] 异常: $e');
+      _log('$st');
+      _stage(StageId.uaf, StageStatus.failed, detail: '$e');
+      lastError = '$e';
+    }
+  }
+
+  /// 98260 的 env 阶段：Shizuku 授权 → 预检 → 内核兼容性 / 干净 boot 提示 → 部署 8 个资产
+  Future<void> _run98260Env() async {
+    _stage(StageId.env, StageStatus.running, detail: '检查 Shizuku…');
+    await restoreLeftoverOptions();
+    phase = '98260 环境检查';
+    shizukuOk = await ShizukuShell.checkPermission();
+    if (!shizukuOk) shizukuOk = await ShizukuShell.requestPermission();
+    if (!shizukuOk) {
+      _stage(StageId.env, StageStatus.failed, detail: 'Shizuku 未授权');
+      lastError = 'Shizuku 未授权';
+      _advice();
+      _stop = true;
+      return;
+    }
+    _log('[98260] Shizuku OK, boot_id=$bootId');
+
+    _stage(StageId.env, StageStatus.running, detail: '预检（管理器 / 内核 / 干净 boot）…');
+    await _preflight(requireManager: false);
+    if (_stop) return;
+
+    final kr = await ShizukuShell.run('uname -r; getenforce; '
+        'cut -d" " -f1 /proc/loadavg; '
+        'grep -c "^kernelsu " /proc/modules 2>/dev/null');
+    final lines = kr.out
+        .split('\n')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final unameR = lines.isNotEmpty ? lines[0] : '';
+    final enf = lines.length > 1 ? lines[1] : '';
+    final load = lines.length > 2 ? lines[2] : '';
+    final ksuLoaded = lines.length > 3 ? (int.tryParse(lines[3]) ?? 0) : 0;
+    _log('[98260] 内核=$unameR · SELinux=$enf · load=$load · kernelsu=$ksuLoaded');
+
+    // 兼容性：mrc34（mr_clone.p5h）+ syms_61258.txt 是按 6.12.58 这个内核镜像编的
+    if (lookupKernel(unameR) == null) {
+      _stage(StageId.env, StageStatus.failed, detail: '不支持的内核 $unameR');
+      lastError = '98260 路线只验证过 6.12.58-android16-6-g3a7ac1674240-abogki541502914 '
+          '这个内核镜像（mrc34 / syms_61258 是按它编的）；本机 uname -r=$unameR 不在已验证清单里';
+      _log('[98260] ✗ 不支持的内核：$unameR ⇒ 停止');
+      _advice();
+      _stop = true;
+      return;
+    }
+    if (enf == 'Permissive') {
+      _log('[98260] ⚠ SELinux=Permissive（上次运行残留）⇒ 98260 要求干净 boot，建议先正常重启再跑');
+    }
+    if ((num.tryParse(load) ?? 0) > 25) {
+      _log('[98260] ⚠ load=$load 偏高（>25）⇒ 命中率会下降，建议重启后再跑（§176：干净 boot load ≤ 25）');
+    }
+    if (ksuLoaded > 0) {
+      _log('[98260] ⚠ /proc/modules 里已有 kernelsu（本 boot 可能已跑过一次 98260 链）');
+    }
+
+    _stage(StageId.env, StageStatus.running, detail: '部署 98260 资产…');
+    final ok = await _deploy98260Assets();
+    if (!ok) return;
+    _stage(StageId.env, StageStatus.ok,
+        detail: '资产已部署 ${k98260Assets.length}/${k98260Assets.length} · '
+            '内核 ${unameR.split('-').take(2).join('-')}');
+    await _diag('env');
+    _advice();
+  }
+
+  /// 部署 98260 的 8 个资产（已在位且大小一致就跳过写入）
+  Future<bool> _deploy98260Assets() async {
+    final r = await ShizukuShell.run(
+        'mkdir -p $workDir $k98260MagicDir 2>/dev/null; '
+        'chmod 755 $workDir 2>/dev/null; chmod 755 $k98260MagicDir 2>/dev/null; '
+        'echo MKDIR_OK');
+    if (!r.out.contains('MKDIR_OK')) {
+      _stage(StageId.env, StageStatus.failed, detail: '目录不可写');
+      lastError = '98260 资产目录不可写：$workDir / $k98260MagicDir';
+      return false;
+    }
+    // 现有文件大小（一次 shell；用来跳过重复写入，免得每次 7MB）
+    final paths = k98260Assets.map((a) => a.path).join(' ');
+    final sz = await ShizukuShell.run(
+        'for f in $paths; do echo "\$f=\$(wc -c < \$f 2>/dev/null || echo 0)"; done');
+    final have = <String, int>{};
+    for (final line in sz.out.split('\n')) {
+      final i = line.lastIndexOf('=');
+      if (i <= 0) continue;
+      have[line.substring(0, i).trim()] =
+          int.tryParse(line.substring(i + 1).trim()) ?? 0;
+    }
+    for (final a in k98260Assets) {
+      if (_stop) return false;
+      final name = a.path.split('/').last;
+      try {
+        final data = await rootBundle.load(a.asset);
+        var bytes = data.buffer.asUint8List();
+        if (a.gz) bytes = Uint8List.fromList(gzip.decode(bytes));
+        if (a.uniqueModuleName) bytes = _uniqueModuleName(bytes);
+        final kb = (bytes.length / 1024).toStringAsFixed(0);
+        if ((have[a.path] ?? 0) == bytes.length) {
+          _log('[98260] $name 已存在（${kb}KB）跳过写入');
+          continue;
+        }
+        final w = await ShizukuShell.run(
+          'cat > ${a.path} && chmod 755 ${a.path} && '
+          'wc -c < ${a.path} && echo SIZE_END',
+          stdin: bytes,
+          timeoutMs: 300000,
+        );
+        final szm = RegExp(r'(\d+)\s*SIZE_END').firstMatch(w.out);
+        final wroteOk = szm != null && int.tryParse(szm.group(1)!) == bytes.length;
+        if (w.code != 0 || !wroteOk) {
+          _stage(StageId.env, StageStatus.failed, detail: '写入 $name 失败');
+          lastError = '写入 ${a.path} 失败：rc=${w.code} 期望 ${bytes.length}B '
+              '实际 ${szm?.group(1) ?? '?'}B';
+          _log('[98260] $name: rc=${w.code} 期望 ${bytes.length}B '
+              '实际 ${szm?.group(1) ?? '?'}B ${w.all}');
+          return false;
+        }
+        _log('[98260] $name ✓ (${kb}KB)');
+      } catch (ex) {
+        _stage(StageId.env, StageStatus.failed,
+            detail: 'asset ${a.asset} 读取失败');
+        _log('[98260] ${a.asset}: $ex');
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 98260 的触发 + KSU + 验证（一次 mrc34 运行里全部完成）
+  Future<void> _run98260Chain() async {
+    // 若 uaf/cap16/ksu 已被「KernelSU 已加载」跳过（本 boot 已跑过），只做 su 验证
+    if (_byId[StageId.uaf]?.status == StageStatus.skipped) {
+      _log('[98260] 触发段已跳过（${skipReason[StageId.uaf] ?? 'KernelSU 已加载'}）⇒ 直接 su 验证');
+      await _run98260Verify();
+      return;
+    }
+    const p = Chain98260Params.verified;
+    final tag = new98260Tag();
+    tag98260 = tag;
+    report98260 = null;
+    _liveSig98260 = '';
+    final cabPath = chain98260CabLog(tag);
+
+    _stage(StageId.uaf, StageStatus.running,
+        detail: '启动 mrc34（最多 ${p.attempts} 发 / ${p.mrTimeoutSec}s，ONE_SHOT）…');
+    phase = '98260 触发 UAF（ONE_SHOT）';
+    _log('[98260] 启动：TAG=$tag ATTEMPTS=${p.attempts} MR_TIMEOUT=${p.mrTimeoutSec} '
+        'ONE_SHOT=1 CHAIN_CAP=0 STOP_ON_KSU=1 PURITY_MIN=0 FINIT_KO=$k98260FinitKo');
+
+    // 运行前一次性：点屏 / 保持常亮 / 压暗屏幕。
+    // ★ 运行期间**不再** spawn 任何 shell（§176：外部进程分配会抢走刚 free 的目标页）。
+    await ShizukuShell.run(_prepCmd());
+
+    // 运行期间的进度：App 直接读设备日志（dart:io，不 spawn 进程），只做增量 tail。
+    // 若 App 被 SELinux 挡住读不了 /data/local/tmp（EACCES），自动关闭实时刷新，结束后再解析。
+    final live = _C98260LiveReader(
+        cabPath: cabPath, ksuPath: k98260KsuLoadLog, finitPath: k98260FinitLog);
+    final poll = Timer.periodic(const Duration(seconds: 2), (_) async {
+      if (!running || _stop) return;
+      try {
+        final rep = await live.poll();
+        if (rep != null) _apply98260Live(rep);
+      } on FileSystemException catch (e) {
+        live.disable();
+        if (!_liveWarned98260) {
+          _liveWarned98260 = true;
+          _log('[98260] App 无法直读设备日志（${e.message}）⇒ 运行期间不刷新进度，结束后再解析');
+        }
+      } catch (_) {}
+    });
+
+    final t0 = DateTime.now();
+    final r = await ShizukuShell.run(chain98260LaunchCmd(tag: tag),
+        timeoutMs: (p.mrTimeoutSec + 180) * 1000);
+    poll.cancel();
+    final el = DateTime.now().difference(t0).inSeconds;
+    if (r.code == -9) {
+      _log('[98260] 启动命令超时（rc=-9）⇒ 杀残留 mrc34');
+      await ShizukuShell.run('pkill -9 -x mrc34 2>/dev/null');
+    }
+    if (r.all.trim().isNotEmpty) {
+      _log('[98260] shell rc=${r.code}（${el}s）：${r.all.trim()}');
+    }
+
+    // 结束后（无竞态窗口）用 shell 拉全量三份日志再解析（含 App 直读失败的情形）
+    final cab = (await ShizukuShell.run('cat $cabPath 2>/dev/null')).out;
+    final ksu = (await ShizukuShell.run('cat $k98260KsuLoadLog 2>/dev/null')).out;
+    final finit = (await ShizukuShell.run('cat $k98260FinitLog 2>/dev/null')).out;
+    final rep = parse98260Logs(cabLog: cab, ksuLog: ksu, finitLog: finit);
+    report98260 = rep;
+    _log98260Highlights(rep, cab, ksu, finit);
+    await _apply98260Result(rep);
+  }
+
+  /// 运行期间的实时进度（只更新 UI / 阶段 detail；最终判据在 _apply98260Result）
+  void _apply98260Live(C98260Report rep) {
+    report98260 = rep;
+    final cur = _byId[StageId.uaf];
+    final last = rep.attempts.isEmpty ? null : rep.attempts.last;
+    if (cur != null && cur.status == StageStatus.running) {
+      cur.detail = '第 ${rep.attempts.length}/${rep.attemptsMax} 发'
+          '${last == null ? '' : ' · 本发 page_freed=${last.pageFreed ? 1 : 0}'}'
+          ' · 命中 ${rep.hitCount} · cap16 ${rep.cap16Count}';
+    }
+    phase = '98260 运行中 · attempt ${rep.attempts.length}/${rep.attemptsMax}'
+        '（命中 ${rep.hitCount} · cap16 ${rep.cap16Count}）';
+    final sig = 'n=${rep.attempts.length} hit=${rep.hitCount} cap16=${rep.cap16Count} '
+        'slide=${rep.ksu.slide.isEmpty ? '-' : rep.ksu.slide} finit=${rep.ksu.finitOk} '
+        'mods=${rep.ksu.mods} late=${rep.ksu.lateRc} su=${rep.ksu.suOk}';
+    if (sig != _liveSig98260) {
+      _liveSig98260 = sig;
+      _log('[98260] 进度：$sig');
+    }
+    notifyListeners();
+  }
+
+  /// 解析结果 → 逐阶段状态 / 最终结论
+  Future<void> _apply98260Result(C98260Report rep) async {
+    // ① uaf
+    if (rep.hitCount > 0) {
+      final idxs = rep.hits
+          .map((a) => 'a${a.index}(order=${a.order ?? '?'})')
+          .join(', ');
+      _stage(StageId.uaf, StageStatus.ok, detail: '命中 ${rep.hitCount} 次：$idxs');
+    } else {
+      _stage(StageId.uaf, StageStatus.failed,
+          detail: '全部 ${rep.attempts.length} 发未命中（page_freed=0）');
+    }
+    // ② cap16（含 finit(module.ko)）
+    if (rep.cap16Count > 0) {
+      final f = rep.finit;
+      final fTxt = f.ok == true
+          ? 'finit(module.ko) ok=1'
+          : (f.ok == false
+              ? 'finit(module.ko) 失败 rc=${f.rc} errno=${f.errno}'
+              : (f.openFail
+                  ? 'finit(module.ko) open 失败 errno=${f.openErrno}'
+                  : 'finit(module.ko) 未见日志'));
+      _stage(StageId.cap16, StageStatus.ok,
+          detail: 'cap16 ${rep.cap16Count} 次 · enforce after reap=0 · $fTxt');
+    } else {
+      _stage(StageId.cap16, StageStatus.failed, detail: _failDetail98260(rep));
+    }
+    // ③ KSU
+    if (rep.cap16Count > 0) {
+      if (rep.ksu.loaded && rep.ksu.finitLoaded && rep.ksu.lateRc == 0) {
+        _stage(StageId.ksu, StageStatus.ok,
+            detail: 'slide=${rep.ksu.slide} · PATCHED=${rep.ksu.patched} '
+                'MISSING=${rep.ksu.missing} · kernelsu Live');
+      } else {
+        _stage(StageId.ksu, StageStatus.failed, detail: _ksuFailDetail98260(rep));
+      }
+    }
+    // ④ verify
+    if (rep.success) {
+      _stage(StageId.verify, StageStatus.ok,
+          detail: rep.ksu.suIdLine.isNotEmpty
+              ? rep.ksu.suIdLine
+              : 'su -c id = uid=0(root) context=u:r:ksu:s0');
+      success = true;
+      phase = '越狱成功';
+      lastError = null;
+      _log('[98260] ★ 全链成功：${rep.ksu.suIdLine}');
+      await cleanupAfterSuccess();
+    } else {
+      if (rep.cap16Count > 0) {
+        // mrc34 的 su 自检可能没跑到/时序不对：自己再试一次（此时已无竞态窗口）
+        await _run98260Verify();
+        if (!success) {
+          _stage(StageId.verify, StageStatus.failed,
+              detail: 'su 未通过（SU_ID_RC=${rep.ksu.suIdRc ?? '?'} '
+                  'SU_CTX_RC=${rep.ksu.suCtxRc ?? '?'}）');
+        }
+      }
+      if (!success) {
+        lastError = _failDetail98260(rep);
+        _log('[98260] 结果：${rep.verdictCode}（${rep.attempts.length}/${rep.attemptsMax} 发，'
+            '命中 ${rep.hitCount}，cap16 ${rep.cap16Count}）');
+        if (!rep.finished) {
+          _log('[98260] ⚠ 日志不完整（没看到 SUCCESS/FAIL/TEND）——可能被停止 / 设备重启 / 通道断开');
+        }
+      }
+    }
+    _advice();
+    notifyListeners();
+  }
+
+  /// 98260 的 su 验证（与 64560 的 verify 相同判据，只是候选路径按新版 ksud 排）
+  Future<void> _run98260Verify() async {
+    _stage(StageId.verify, StageStatus.running, detail: 'su 验证…');
+    phase = '验证 su';
+    const cands = <String>[
+      'su',
+      '/system/bin/su',
+      '/data/adb/ksu/bin/su',
+      '/debug_ramdisk/su',
+    ];
+    String? hitPath;
+    String? hitLine;
+    for (final p in cands) {
+      final r = await ShizukuShell.run('$p -c id 2>&1');
+      final out = r.out.trim();
+      final first = out.isEmpty ? '(空)' : out.split('\n').first;
+      _log('[98260 verify] $p → $first');
+      if (RegExp(r'uid=0\(root\)').hasMatch(out) || out.contains('u:r:ksu:s0')) {
+        hitPath = p;
+        hitLine = first;
+        break;
+      }
+    }
+    if (hitLine != null) {
+      _stage(StageId.verify, StageStatus.ok, detail: 'su 可用（$hitPath）· $hitLine');
+      success = true;
+      phase = '越狱成功';
+      _log('[98260] ★ su 验证通过：$hitLine');
+      await cleanupAfterSuccess();
+    } else {
+      _stage(StageId.verify, StageStatus.failed, detail: 'su 不可用');
+      lastError = 'su 验证失败：kernelsu 模块在，但 su 不可用 —— '
+          '打开 KernelSU 管理器一次（让 sucompat 释放 su），或重启后重跑';
+    }
+    _advice();
+    notifyListeners();
+  }
+
+  /// 98260 失败原因（一句人话；用于阶段 detail 与 lastError）
+  String _failDetail98260(C98260Report rep) {
+    if (rep.attempts.isEmpty) return '没有 attempt 记录（mrc34 未启动？）';
+    final tr = rep.finished ? '' : '（日志不完整：可能被停止 / 设备重启 / 通道断开）';
+    if (rep.hitCount == 0) {
+      return '全部 ${rep.attempts.length} 发未命中（page_freed=0）$tr';
+    }
+    if (rep.foreignCount > 0) {
+      final who = rep.attempts
+          .where((a) => a.foreignSteal)
+          .map((a) => a.foreignDesc)
+          .where((s) => s.isNotEmpty)
+          .join('; ');
+      return '命中 ${rep.hitCount} 次，但目标页被别的进程抢走（$who）$tr';
+    }
+    if (rep.halfOnly) {
+      return '命中 ${rep.hitCount} 次全是 half-fallback 半页（enforce 仍 1 / cap16=0）$tr';
+    }
+    if (rep.reachedAny) {
+      return 'enforce=0 已达成，但 cap16=0（命中到 RZERO/SELINUX 槽，不是 CRED2 槽）$tr';
+    }
+    return '命中 ${rep.hitCount} 次，但 enforce after reap 仍 1（没到 cap16）$tr';
+  }
+
+  /// KSU 段失败原因
+  String _ksuFailDetail98260(C98260Report rep) {
+    final k = rep.ksu;
+    if (!k.hasAny) return 'ksu_load.log 为空（KSU 块未执行）';
+    if (k.slide.isEmpty) return 'KSU_SLIDE 缺失（ksu_load.log 没有 slide）';
+    if (k.koPatchRc != 0 || k.patched == null) {
+      return 'ko_patch 失败（KO_PATCH_RC=${k.koPatchRc ?? '?'}，PATCHED=${k.patched ?? '?'} '
+          'MISSING=${k.missing ?? '?'}）';
+    }
+    if (!k.finitLoaded) {
+      final e = k.finitErrno;
+      return 'finit(KernelSU) 失败（rc=${k.finitRc ?? '?'} errno=${e ?? '?'}'
+          '${e == 8 ? ' ENOEXEC：vermagic/slide 不对' : e == 17 ? ' EEXIST：已加载（幂等）' : ''}）';
+    }
+    if (!k.loaded) {
+      return 'KSU_MODS=${k.mods ?? '?'}：finit 返回 ok 但 /proc/modules 里没有 kernelsu';
+    }
+    if (k.lateRc != 0) {
+      return 'ksud late-load 失败（KSU_LATE_RC=${k.lateRc ?? '?'}）';
+    }
+    return 'su 未通过（SU_ID_RC=${k.suIdRc ?? '?'}，SU_CTX_RC=${k.suCtxRc ?? '?'}）';
+  }
+
+  /// 把关键判据行写进 App 日志（注意：运行期间的 [anchor] 四零证据在完整的 cab 日志里，
+  /// 这里只抽高信号行，而且要在运行结束后再调用）
+  void _log98260Highlights(C98260Report rep, String cab, String ksu, String finit) {
+    final sel = <String>[];
+    for (final raw in cab.split('\n')) {
+      final l = raw.trimRight();
+      if (l.isEmpty) continue;
+      final keep = l.startsWith('===== attempt ') ||
+          l.startsWith('[slide]') ||
+          l.contains('page_freed=1') ||
+          l.contains('[rearm] ⑦') ||
+          l.contains('[half] ★') ||
+          l.contains('[judge] got 来自') ||
+          l.contains('enforce after reap') ||
+          l.startsWith('[anchor] immediate') ||
+          l.contains('SELF FOUR ZERO') ||
+          (l.startsWith('attempt ') &&
+              (l.contains('达成') || l.contains('未成') || l.contains('干净中止'))) ||
+          l.contains('STOP_ON_KSU') ||
+          l.startsWith('SUCCESS') ||
+          l.startsWith('FAIL') ||
+          l.contains('[tpl] 形状汇总') ||
+          l.startsWith('[triple] 候选 slab');
+      if (keep) sel.add(l);
+    }
+    for (final raw in ksu.split('\n')) {
+      final l = raw.trim();
+      if (l.isNotEmpty) sel.add('ksu: $l');
+    }
+    for (final raw in finit.split('\n')) {
+      final l = raw.trim();
+      if (l.isNotEmpty) sel.add('finit: $l');
+    }
+    if (sel.length > 240) sel.removeRange(0, sel.length - 240);
+    if (sel.isNotEmpty) { _log('[98260] 关键判据（${sel.length} 行）：'); }
+    for (final l in sel) {
+      _log('  $l');
+    }
+  }
+
   // ---------------------------------------------------------------- 统计持久化
 
   Future<void> _loadStats() async {
@@ -2612,7 +3372,8 @@ class RootChain extends ChangeNotifier {
       final raw = await ShizukuShell.getPref('${e.value}.stat');
       if (raw != null && raw.contains('/')) {
         final p = raw.split('/');
-        final s = _byId[e.key]!;
+        final s = _byId[e.key];
+        if (s == null) continue;
         s.tries = int.tryParse(p[0]) ?? 0;
         s.hits = int.tryParse(p[1]) ?? 0;
       }
@@ -2621,8 +3382,72 @@ class RootChain extends ChangeNotifier {
 
   Future<void> _saveStats() async {
     for (final e in _prefKey.entries) {
-      final s = _byId[e.key]!;
+      final s = _byId[e.key];
+      if (s == null) continue;
       await ShizukuShell.setPref('${e.value}.stat', '${s.tries}/${s.hits}');
     }
+  }
+}
+
+/// 98260 运行期间的日志增量读取器（直接 dart:io 读设备文件，**不 spawn 任何进程**）。
+///
+/// 为什么不用 `ShizukuShell.run('cat …')` 轮询：§176 实测表明，运行期间任何 `sh` 进程的
+/// `mm_page_alloc` 都可能抢走刚被 free 的目标 slab 页 ⇒ cap16=0。所以只允许纯文件读
+/// （已缓存的页读取不占 buddy 页）；读不到（SELinux EACCES）就关掉实时进度，结束后再解析。
+class _C98260LiveReader {
+  final String cabPath;
+  final String ksuPath;
+  final String finitPath;
+  final StringBuffer _cab = StringBuffer();
+  final StringBuffer _ksu = StringBuffer();
+  final StringBuffer _finit = StringBuffer();
+  final Map<String, int> _off = {};
+
+  _C98260LiveReader({
+    required this.cabPath,
+    required this.ksuPath,
+    required this.finitPath,
+  });
+
+  bool _disabled = false;
+
+  void disable() {
+    _disabled = true;
+  }
+
+  Future<String?> _tail(String path, StringBuffer buf) async {
+    final f = File(path);
+    if (!await f.exists()) return null;
+    final len = await f.length();
+    var off = _off[path] ?? 0;
+    if (len < off) {
+      off = 0;
+      buf.clear();
+    }
+    if (len == off) return null;
+    final raf = await f.open(mode: FileMode.read);
+    try {
+      await raf.setPosition(off);
+      final bytes = await raf.read(len - off);
+      _off[path] = len;
+      buf.write(utf8.decode(bytes, allowMalformed: true));
+    } finally {
+      await raf.close();
+    }
+    return buf.toString();
+  }
+
+  /// 读一次（有新增才重新解析）；返回 null = 文件没变化
+  Future<C98260Report?> poll() async {
+    if (_disabled) return null;
+    final a = await _tail(cabPath, _cab);
+    final b = await _tail(ksuPath, _ksu);
+    final c = await _tail(finitPath, _finit);
+    if (a == null && b == null && c == null) return null;
+    return parse98260Logs(
+      cabLog: _cab.toString(),
+      ksuLog: _ksu.toString(),
+      finitLog: _finit.toString(),
+    );
   }
 }

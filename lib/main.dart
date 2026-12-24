@@ -448,6 +448,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _healthRow() {
     final h = chain.health;
     final items = <String>[];
+    // 路线（64560 / 98260）—— 直接显示在状态条最前面，避免误跑错链
+    items.add(chain.route == ChainRoute.c98260 ? '路线 98260' : '路线 64560');
     final t = int.tryParse(h['T'] ?? '');
     if (t != null && t > 0) {
       // 分档与参考实现一致：≤40 最佳 / ≤55 可用 / >55 偏高
@@ -475,7 +477,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? '管理器 ${chain.ksuAppVersion.isEmpty ? "已装" : "v${chain.ksuAppVersion}"}'
         : '管理器 未装');
     items.add((h['S'] ?? '0').trim() == '1' ? 'su ✓' : 'su ✗');
-    if ((h['A'] ?? '').isNotEmpty) items.add('资产 ${h['A']}/4');
+    if ((h['A'] ?? '').isNotEmpty) items.add('资产 ${h['A']}/${chain.assetTotal}');
+    if ((h['L'] ?? '').isNotEmpty) items.add('load ${h['L']}');
     if (chain.lastResetType.toLowerCase().contains('panic'))
       items.add('上次 panic');
     final kv = chain.calib.kernelVersion;
@@ -1136,6 +1139,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  // ── 路线：64560（原 8 阶段）/ 98260（ONE_SHOT 一发全链，独立路线）──
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('路线', style: TextStyle(fontSize: 14)),
+                    subtitle: Text(
+                        chain.route == ChainRoute.c98260
+                            ? '98260 = ONE_SHOT 一发全链（uid0+enforce=0+cap16 → 当场 slide/ko_patch → '
+                                'finit(KernelSU) → ksud → su）。固定参数：ATTEMPTS=30 / MR_TIMEOUT=1800 / '
+                                'PURITY_MIN=0；要求干净 boot（Enforcing、load ≤ 25、无 kernelsu）'
+                            : '64560 = 原 8 阶段链（permissive → 候选 cred → 零写 cap_bset → '
+                                '指针写 cap_effective → 模块 → KSU → su）',
+                        style: const TextStyle(fontSize: 11)),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: SegmentedButton<ChainRoute>(
+                      style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      segments: const [
+                        ButtonSegment(value: ChainRoute.c64560, label: Text('64560')),
+                        ButtonSegment(value: ChainRoute.c98260, label: Text('98260')),
+                      ],
+                      selected: {chain.route},
+                      onSelectionChanged: chain.running
+                          ? null
+                          : (sel) async {
+                              await chain.setOptions(route: sel.first);
+                              if (ctx2.mounted) setSt(() {});
+                            },
+                    ),
+                  ),
                   SwitchListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
@@ -1210,36 +1247,48 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       if (ctx2.mounted) setSt(() {});
                     },
                   ),
-                  ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('参数集（PRE_PIPES）', style: TextStyle(fontSize: 14)),
-                    subtitle: Text(
-                        chain.optParamSet == ParamSet.classic
-                            ? 'classic = v1.0.16 参数：PRE_PIPES=20000，预建管道占满 64MB 预算，'
-                                '512KB 载体必然 EPERM，落位约 62%'
-                            : 'modern = 新版参数：PRE_PIPES=512，512KB 管道载体生效，'
-                                '落位约 80%（真机 A/B 各 26 发）',
-                        style: const TextStyle(fontSize: 11)),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: SegmentedButton<ParamSet>(
-                      style: const ButtonStyle(
-                        visualDensity: VisualDensity.compact,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      segments: const [
-                        ButtonSegment(value: ParamSet.modern, label: Text('modern')),
-                        ButtonSegment(value: ParamSet.classic, label: Text('classic')),
-                      ],
-                      selected: {chain.optParamSet},
-                      onSelectionChanged: (sel) async {
-                        await chain.setOptions(paramSet: sel.first);
-                        if (ctx2.mounted) setSt(() {});
-                      },
+                  if (chain.route == ChainRoute.c64560) ...[
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title:
+                          const Text('参数集（PRE_PIPES）', style: TextStyle(fontSize: 14)),
+                      subtitle: Text(
+                          chain.optParamSet == ParamSet.classic
+                              ? 'classic = v1.0.16 参数：PRE_PIPES=20000，预建管道占满 64MB 预算，'
+                                  '512KB 载体必然 EPERM，落位约 62%'
+                              : 'modern = 新版参数：PRE_PIPES=512，512KB 管道载体生效，'
+                                  '落位约 80%（真机 A/B 各 26 发）',
+                          style: const TextStyle(fontSize: 11)),
                     ),
-                  ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: SegmentedButton<ParamSet>(
+                        style: const ButtonStyle(
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        segments: const [
+                          ButtonSegment(value: ParamSet.modern, label: Text('modern')),
+                          ButtonSegment(value: ParamSet.classic, label: Text('classic')),
+                        ],
+                        selected: {chain.optParamSet},
+                        onSelectionChanged: (sel) async {
+                          await chain.setOptions(paramSet: sel.first);
+                          if (ctx2.mounted) setSt(() {});
+                        },
+                      ),
+                    ),
+                  ] else
+                    const ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('98260 参数（固定）', style: TextStyle(fontSize: 14)),
+                      subtitle: Text(
+                          'ATTEMPTS=30 · MR_TIMEOUT=1800 · STOP_ON_KSU=1 · ONE_SHOT=1 · CHAIN_CAP=0 · '
+                          'PURITY_MIN=0（关看门狗，§176）· FINIT_KO=/data/local/tmp/rk/module.ko',
+                          style: TextStyle(fontSize: 11)),
+                    ),
                   ListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,

@@ -1,5 +1,39 @@
 # 变更记录
 
+## 未发布 — 2026-12-25 — CVE-2026-98260 独立路线（ONE_SHOT 一发全链，可在选项切换）
+
+- **新增「98260 路线」（独立路线，不替换 64560 链）**：`选项 → 路线` 切 `64560`（默认）/ `98260`。
+  98260 在**一次 UAF** 里同时拿到 uid0 + enforce=0 + cap_effective bit16（ONE_SHOT），随后当场算 slide →
+  ko_patch → finit(module.ko) → finit(ksu_ready.ko) → ksud late-load → `su = u:r:ksu:s0`。
+  阶段：`env → ①触发 UAF·抢页 → ②uid0+enforce=0+cap16 → ③slide/ko_patch/KSU/ksud → ④su 验证`；
+  64560 的 8 阶段链保持原样、可随时切回（默认就是 64560）。详见 [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md)。
+  - 设备侧命令与 host 端 §176 验证过的 `s174_chain_wsl.sh` 逐字等价（s174 BASE + `ONE_SHOT=1 CHAIN_CAP=0`
+    `ATTEMPTS=30 MR_TIMEOUT=1800 STOP_ON_KSU=1 TRIPLE_COUNT=1 HALF_FALLBACK_AH=1 SLAB_MIN_MINE=28`
+    `FINIT_KO=/data/local/tmp/rk/module.ko PURITY_MIN=0`）。
+  - **开跑前 `rm -f ksu_load.log finit.log ksu_ready.ko`**：mrc34 用 `O_APPEND` 打开前两个 log，
+    不清会把上一次的 `KSU_FINIT ok=1` / `SU_ID_RC=0` 混进本次解析（假成功）。
+  - **运行期不 spawn 任何 shell**（§176：命中后被外来进程的 `mm_page_alloc` 抢走目标页 8/8 ⇒ cap16=0）：
+    98260 路线把 20s 心跳（点屏/健康探针）改成只刷 UI；进度用 `dart:io` 直读 `cab_<TAG>.log` 做增量 tail
+    （`_C98260LiveReader`，读不到 EACCES 就等结束再解析）；结束后才 shell `cat` 三份日志。
+  - 资产（8 件）：`mrc34`（`mr_clone.p5h` md5 `ea6e1d79…`）、`cabB.sh`（`cabB_lf2.sh` `baa7b1c7…`）、`tiny`、
+    `module.ko`（FINIT_KO）、`magic/ksu-template.ko`（**复用** `assets/ksu_template.ko.gz`）、`magic/ko_patch`、
+    `magic/syms_61258.txt`、`magic/ksud_kernelsu.manager`；部署时大小一致就跳过写入。
+  - 日志解析器 `lib/chain98260_log.dart`（纯 Dart）：attempt 级（`page_freed`/order/rearm/half/foreign
+    `[judge] got 来自`/`enforce after reap`/`cap16`/`SELF FOUR ZERO`/达成|未成）+ KSU 级（`KSU_SLIDE` →
+    `PATCHED/MISSING/REPAIRED` → `KO_PATCH_RC` → `KSU_FINIT` → `KSU_MODS` → `KSU_LATE_RC` → `kernelsu … Live` →
+    su id/`SU_ID_RC`/`SU_CTX_RC`）+ `finit.log`；失败归因 12 类（miss/foreign/half/cap16/enforce/
+    ksu-slide/ksu-patch/ksu-finit/ksu-mods/ksu-late/su/running）并各自给可操作建议；`errno=17 EEXIST` 当幂等成功。
+  - env 阶段前置检查：不支持的内核（`lookupKernel` 不命中）直接拦；Permissive 残留 / load>25 / 已有 kernelsu 打警告。
+  - 选项里 98260 下隐藏 64560 专属的「参数集（PRE_PIPES）」并改显示固定参数说明；状态条新增 `路线 98260` /
+    `load` 胶囊，资产计数按路线 `n/8`。
+- **第三方许可**：`assets/98260/ko_patch.gz` 来自 MagicRoot 的 `ko_patch.c`+`throne_patch.c`（AGPL-3.0）——
+  源码置 `third_party/magicroot/source/`，APK 内随包 `assets/third_party/magicroot/{COPYING,NOTICE}`；
+  `ksud_kernelsu.manager` 归 KernelSU（GPL-2.0，复用 `third_party/kernelsu/` 的声明）。
+- **新增离线单测**：`test/chain98260_env_test.dart`（env 无重复键 / §176 参数钉死 / 启动命令 / 资产真实存在且 pubspec 已声明）、
+  `test/chain98260_log_test.dart`（P373 成功全字段 + P375 foreign+half + P363 cap16 + KSU 7 种失败 + 增量/截断）、
+  `test/chain_route_test.dart`（64560↔98260 切换/标题/阶段数、失败建议文案）；`flutter test` 全绿，`flutter analyze` 无 error。
+- **待做**：真机验证（清单见 docs/06 §7）；App 侧的 env 检查/资产部署/整链还未经真机跑过（lab 5/5 的证据来自 host 脚本）。
+
 ## v1.0.18 — 2026-11-17 — BKQ-AN10 适配修复
 - **★ 修 `permissive` 阶段「判据通过但内核零写入」（关键 bug）**：
   载荷构造 `fake_node` 时读的是 `P645_LEFT`（符号 `g_left_arg`，配置结构 `+0xA8`），
