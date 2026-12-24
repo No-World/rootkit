@@ -16,7 +16,7 @@ import 'version.dart';
 /// 注意：release 的 APK 是发布 Release 后由 CI 挂上去的，
 /// 所以「刚发完 Release 的几十秒内」拿到的资产可能为空，界面要按「还没挂包」处理。
 
-/// 仓库 slug（与 main.dart 的 kRepoUrl / AppBar 里的主页按钮同一个仓库）
+/// 仓库 slug（与 ui/app_links.dart 的 kRepoUrl / AppBar 里的主页按钮同一个仓库）
 const String kGitHubRepoSlug = 'No-World/rootkit';
 
 /// Releases API（列表 / 最新）
