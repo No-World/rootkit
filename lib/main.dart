@@ -1112,9 +1112,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     onChanged: (v) => setDlg(() => noRemind = v ?? false),
                     title: const Text('不再提醒',
                         style: TextStyle(fontSize: 12.5)),
-                    subtitle: const Text(
-                        '勾上后启动 / 回前台都不再自动弹更新窗（手动点「检查更新」仍可查看）；'
-                        '「跳过此版本」只跳过这一个版本。',
+                    subtitle: const Text('以后不自动弹更新窗，手动「检查更新」仍可查看',
                         style: TextStyle(fontSize: 11)),
                   ),
                 ],
@@ -1190,16 +1188,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// 选项里「检查更新」那一行的副标题
   String _updateHint() {
-    if (_updateBusy) return '正在检查 GitHub 上的最新版本…';
+    if (_updateBusy) return '正在检查…';
     final flags = [
       if (!chain.optUpdateCheck) '启动时检查已关',
-      if (_updateNoRemind) '不再自动弹更新窗',
+      if (_updateNoRemind) '不再自动弹窗',
     ];
     final off = flags.isEmpty ? '' : '（${flags.join('；')}）';
     final u = _update;
-    if (u == null) {
-      return '当前 v$kAppVersion$off · 点这里查 GitHub 最新 Release';
-    }
+    if (u == null) return '当前 v$kAppVersion$off';
     return '${u.statusLine}$off';
   }
 
@@ -1488,10 +1484,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     value: chain.optUpdateCheck,
                     title: const Text('启动时检查软件更新',
                         style: TextStyle(fontSize: 14)),
-                    subtitle: const Text(
-                        '启动时去 GitHub 查最新 Release（只查不下载，不影响越狱主流程）。'
-                        '关掉后只在手动点「检查更新」时查',
-                        style: TextStyle(fontSize: 11)),
                     onChanged: (v) async {
                       await chain.setOptions(updateCheck: v);
                       if (ctx2.mounted) setSt(() {});
