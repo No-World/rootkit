@@ -4,7 +4,7 @@
 
 ```
 ┌──────────────────────────────────────────────┐
-│ Flutter UI（lib/main.dart）                   │
+│ Flutter UI（lib/main.dart + lib/ui/*）       │
 │  · 单屏不滚动：状态卡 / 建议卡 / 日志卡        │
 │  · 阶段进度=弹窗；日志=全屏(从卡片放大动效)     │
 │  · 选项：自动点屏 / 常亮 / 关 WiFi·蓝牙 / 清理  │
@@ -26,6 +26,20 @@
 │  ksu_template.ko 官方 LKM  ksyms.bin.gz 符号表 │
 └──────────────────────────────────────────────┘
 ```
+
+UI 文件划分（`lib/`，`main.dart` 只剩 `RootKitApp` + `HomePage` 骨架）：
+
+| 文件 | 职责 |
+|---|---|
+| `main.dart` | `RootKitApp` + `HomePage` 骨架（链生命周期：Shizuku 轮询 / 冷却计时 / 启动收尾 / 成功弹窗后续动作） |
+| `update_controller.dart` | 更新检查的状态 + 逻辑（ChangeNotifier；`updater.dart` 只保留 GitHub API 请求 / 解析） |
+| `ui/header.dart` | 头部状态卡 / 健康条（`healthRow` / `chip`）/ 建议卡 |
+| `ui/home_app_bar.dart` | AppBar：主页 / 选项 / 重启菜单 / Shizuku 授权 |
+| `ui/log_panel.dart` | 日志卡 + 全屏日志 + 历史日志 + 「新日志 ↓」+ `logIsAtBottom` / `copyLogs` |
+| `ui/settings_sheet.dart` | 选项页 |
+| `ui/bottom_bar.dart` | 开始越狱 / 停止 / KernelSU 三个按钮 |
+| `ui/app_links.dart` | GitHub 链接（主页 / third_party 合规材料） |
+| `ui/dialogs/` | 成功 / 更新 / 校准 / 免责声明 / 阶段进度 / 重启确认 弹窗 |
 
 ## 2. Shizuku 双接口
 
