@@ -779,23 +779,58 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('su 已验证通过：', style: TextStyle(fontSize: 13)),
-              SizedBox(height: 4),
-              const SelectableText('uid=0(root) … context=u:r:ksu:s0',
-                  style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 11.5,
-                      color: Color(0xFF4CAF80))),
-              const SizedBox(height: 10),
-              const Text('KernelSU 面板如果还显示「未安装 / 未工作」，通常是管理器状态没刷新。',
-                  style: TextStyle(fontSize: 12)),
-              const SizedBox(height: 6),
-              const Text('建议顺序：① 先试「软重启」（只重启框架，KSU 模块保留）→ ② 再打开 KernelSU。',
-                  style: TextStyle(fontSize: 12)),
-              const SizedBox(height: 6),
-              const Text('软重启无效时，再用右上角的「重启」（正常重启；重启后需要重新运行本工具）。',
-                  style: TextStyle(fontSize: 11, color: Colors.white54)),
-              const SizedBox(height: 6),
+              if (!chain.optKsuEnable) ...[
+                const Text('已拿到 uid0 + enforce=0 + cap16（「加载 KernelSU」开关已关）：',
+                    style: TextStyle(fontSize: 13)),
+                const SizedBox(height: 4),
+                const SelectableText('uid=0 · enforce=0 · cap_effective bit16（未加载 kernelsu / 无 su）',
+                    style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11.5,
+                        color: Color(0xFF4CAF80))),
+                const SizedBox(height: 10),
+                const Text('没有加载 KernelSU / 没有 su（选项里的「加载 KernelSU」开关是关的）。',
+                    style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 6),
+                const Text('要 KSU / su：到 选项 打开「加载 KernelSU」后再跑一次。',
+                    style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 6),
+              ] else if (!chain.optSuEnable) ...[
+                const Text('已越狱 + KSU 模块已加载（未启用 su）：',
+                    style: TextStyle(fontSize: 13)),
+                const SizedBox(height: 4),
+                const SelectableText(
+                    'uid=0 · enforce=0 · cap16 · kernelsu Live（su_compat 已关）',
+                    style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11.5,
+                        color: Color(0xFF4CAF80))),
+                const SizedBox(height: 10),
+                const Text('「启用 su（su_compat）」开关是关的：KSU 模块照常加载，但不启用 sucompat、不做 su 验证。',
+                    style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 6),
+                const Text('要 su：到 选项 打开「启用 su（su_compat）」后再跑一次。',
+                    style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 6),
+              ] else ...[
+                const Text('su 已验证通过：', style: TextStyle(fontSize: 13)),
+                SizedBox(height: 4),
+                const SelectableText('uid=0(root) … context=u:r:ksu:s0',
+                    style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11.5,
+                        color: Color(0xFF4CAF80))),
+                const SizedBox(height: 10),
+                const Text('KernelSU 面板如果还显示「未安装 / 未工作」，通常是管理器状态没刷新。',
+                    style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 6),
+                const Text('建议顺序：① 先试「软重启」（只重启框架，KSU 模块保留）→ ② 再打开 KernelSU。',
+                    style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 6),
+                const Text('软重启无效时，再用右上角的「重启」（正常重启；重启后需要重新运行本工具）。',
+                    style: TextStyle(fontSize: 11, color: Colors.white54)),
+                const SizedBox(height: 6),
+              ],
               const Text('屏幕常亮 / 关 WiFi·蓝牙 等选项的影响已自动恢复原状。',
                   style: TextStyle(fontSize: 11, color: Color(0xFF4CAF80))),
               const SizedBox(height: 12),
@@ -1292,6 +1327,41 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           'PURITY_MIN=0（关看门狗，§176）· FINIT_KO=/data/local/tmp/rk/module.ko',
                           style: TextStyle(fontSize: 11)),
                     ),
+                  // ── KSU 开关（最终定稿只留两枚）：① 「加载 KernelSU」总开关 ② 「启用 su」──
+                  // 其余 KSU 初始化步骤 / 其它 feature 不单独做开关（一套全跑）。
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: chain.optKsuEnable,
+                    title: const Text('加载 KernelSU',
+                        style: TextStyle(fontSize: 14)),
+                    subtitle: const Text(
+                        '98260 路线。默认开：照旧加载 KernelSU（ko_patch → finit(KernelSU) → '
+                        'ksud 初始化 → su）。关：跳过整个 KSU 段，只做 ONE_SHOT 的 uid0 + enforce=0 + cap16'
+                        '（KSU/su 阶段显示 skipped；成功状态「已越狱（uid0）」）。'
+                        'env 名预留 KSU_ENABLE=0（等 98260 worker 定名）',
+                        style: TextStyle(fontSize: 11)),
+                    onChanged: (v) async {
+                      await chain.setOptions(ksuEnable: v);
+                      if (ctx2.mounted) setSt(() {});
+                    },
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: chain.optSuEnable,
+                    title: const Text('启用 su（su_compat）',
+                        style: TextStyle(fontSize: 14)),
+                    subtitle: const Text(
+                        '98260 路线。默认开。关：KernelSU 模块照常加载、其余 KSU 初始化照跑，'
+                        '但不启用 sucompat、不做 su 验证（成功状态「已越狱 + KSU 模块已加载（未启用 su）」）。'
+                        'env 名预留 KSU_FORCE_FEATURES=su_compat:0（= finit 的 force_feature）',
+                        style: TextStyle(fontSize: 11)),
+                    onChanged: (v) async {
+                      await chain.setOptions(suEnable: v);
+                      if (ctx2.mounted) setSt(() {});
+                    },
+                  ),
                   ListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,

@@ -76,6 +76,11 @@ extension ChainRouteInfo on ChainRoute {
   String get cve => this == ChainRoute.c98260 ? kCve98260 : kCve64560;
 }
 
+/// KernelSU v3.3.1 的 `su_compat` feature 开关（「启用 su」）：
+/// 默认开。关 ⇒ 通过 finit 的 `force_feature=su_compat:0` 强制关闭（env 占位 `KSU_FORCE_FEATURES`，
+/// 见 `chain98260_env.dart`）：KSU 模块照常加载，但不启用 sucompat / 不做 su 验证。
+const String kSuCompatForceOff = 'su_compat:0';
+
 const Map<StageId, String> stageTitles = {
   StageId.env: '环境检查 · 部署资产',
   StageId.permissive: '① SELinux → Permissive',
@@ -155,7 +160,7 @@ class RootChain extends ChangeNotifier {
   /// 当前路线：64560（原 8 阶段）或 98260（ONE_SHOT 一发全链，独立路线）
   ChainRoute route;
 
-  /// 当前路线的阶段列表（`route` 改变时由 [_rebuildStages] 重建）
+  /// 当前路线的阶段列表（`route` 改变时由 [_rebuildStages] 重建）  /// 当前路线的阶段列表（`route` 改变时由 [_rebuildStages] 重建）
   List<StageState> stages = [];
 
   void _rebuildStages() {
@@ -255,6 +260,22 @@ class RootChain extends ChangeNotifier {
   /// 就绪度等待上限（秒）；0 = 只探一次、不等待
   int optReadySec = 60;
 
+  /// 98260 路线：「加载 KernelSU 模块」总开关（**默认开** = 现状）。
+  ///
+  /// 关 ⇒ 跳过整个 KSU 段（不加载 kernelsu），只做 ONE_SHOT 的 uid0 + enforce=0 + cap16；
+  /// 阶段 ksu/verify 标 skipped（未启用），成功的状态是「已越狱（uid0）」。
+  /// env 键占位 `KSU_ENABLE=0`（`k98260EnvKsuEnable`，等 98260 worker 定名后只改那一处）。
+  bool optKsuEnable = true;
+
+  /// 98260 路线：「启用 su」开关（= KSU 的 `su_compat` feature；**默认开**）。
+  ///
+  /// su 对「使用 KSU 模块」不是必需的（su 是 KSU 独立的 feature su_compat）。
+  /// 关 ⇒ KernelSU 模块照常加载、其余 KSU 初始化照跑，但不启用 sucompat / 不做 su 验证；
+  /// 成功状态「已越狱 + KSU 模块已加载（未启用 su）」。
+  /// 下发为 `KSU_FORCE_FEATURES=su_compat:0`（= finit 的 `force_feature=su_compat:0`）；
+  /// 开（默认）时不下发。
+  bool optSuEnable = true;
+
   /// 启动时检查 GitHub Release 是否有新版（默认开；关掉只影响自动检查）
   bool optUpdateCheck = true;
 
@@ -292,6 +313,10 @@ class RootChain extends ChangeNotifier {
     if (r2 != null) optReady = r2 == '1';
     final s2 = await ShizukuShell.getPref('opt.readySec');
     if (s2 != null) optReadySec = int.tryParse(s2) ?? 60;
+    final k4 = await ShizukuShell.getPref('opt.ksuEnable');
+    if (k4 != null) optKsuEnable = k4 == '1';
+    final k5 = await ShizukuShell.getPref('opt.suEnable');
+    if (k5 != null) optSuEnable = k5 == '1';
     final t2 = await ShizukuShell.getPref('opt.route');
     if (t2 != null) {
       final r = (int.tryParse(t2) ?? 0) == 1
@@ -307,7 +332,8 @@ class RootChain extends ChangeNotifier {
 
   Future<void> setOptions({bool? wifiOff, bool? tap, bool? stayOn, bool? cleanup,
       bool? killBg, TempGate? tempGate, bool? dim, ParamSet? paramSet,
-      bool? updateCheck, bool? ready, int? readySec, ChainRoute? route}) async {
+      bool? updateCheck, bool? ready, int? readySec, bool? ksuEnable,
+      bool? suEnable, ChainRoute? route}) async {
     if (wifiOff != null) {
       optWifiOff = wifiOff;
       await ShizukuShell.setPref('opt.wifiOff', wifiOff ? '1' : '0');
@@ -335,6 +361,14 @@ class RootChain extends ChangeNotifier {
     if (readySec != null) {
       optReadySec = readySec;
       await ShizukuShell.setPref('opt.readySec', '$readySec');
+    }
+    if (ksuEnable != null) {
+      optKsuEnable = ksuEnable;
+      await ShizukuShell.setPref('opt.ksuEnable', ksuEnable ? '1' : '0');
+    }
+    if (suEnable != null) {
+      optSuEnable = suEnable;
+      await ShizukuShell.setPref('opt.suEnable', suEnable ? '1' : '0');
     }
     if (tempGate != null) {
       optTempGate = tempGate;
@@ -979,16 +1013,24 @@ class RootChain extends ChangeNotifier {
     if (!shizukuOk) {
       suggestions.add('先授权 Shizuku（打开 Shizuku → 无线调试启动 → 回到本页点「授权」）。');
     }
+    if (success && !optKsuEnable) {
+      suggestions.add('已拿到 uid0 + enforce=0 + cap16（状态：已越狱（uid0））——「加载 KernelSU 模块」开关是关的：'
+          '没加载 kernelsu、没有 su。要 KSU / su 请把该开关打开后再跑一次。');
+    }
+    if (success && optKsuEnable && !optSuEnable) {
+      suggestions.add('已越狱 + KSU 模块已加载（未启用 su）——「启用 su」开关是关的：'
+          'KSU 模块照常加载，但没有启用 sucompat、不做 su 验证；要 su 就打开它再跑一次。');
+    }
     final env = _byId[StageId.env];
     if (env != null && env.status == StageStatus.failed) {
       suggestions.add('98260 资产部署/环境检查失败：看日志 [98260] / [env] 行（Shizuku 在线？/data/local/tmp 可写？）；'
           '若提示内核不支持：98260 路线仅验证过 6.12.58 那个内核镜像。');
     }
-    if (rep != null && !rep.success && !rep.finished && !running) {
+    if (rep != null && !success && !rep.finished && !running) {
       suggestions.add('上次 98260 运行未正常结束（日志不完整）——可能被停止、Shizuku 通道断开或设备重启；'
           '看日志末尾 / 重启后重跑。');
     }
-    if (rep != null && !rep.success && rep.finished) {
+    if (rep != null && !success && rep.finished) {
       final v = rep.verdictCode;
       if (v == C98260Verdict.miss) {
         suggestions.add('98260：${rep.attempts.length} 发全部没抢到页（page_freed=0）——'
@@ -3091,6 +3133,9 @@ class RootChain extends ChangeNotifier {
     return true;
   }
 
+  /// 「启用 su」关 ⇒ `su_compat:0`（= finit 的 `force_feature=su_compat:0`）；开 ⇒ 空串（不下发）
+  String _ksuForceFeaturesValue() => optSuEnable ? '' : kSuCompatForceOff;
+
   /// 98260 的触发 + KSU + 验证（一次 mrc34 运行里全部完成）
   Future<void> _run98260Chain() async {
     // 若 uaf/cap16/ksu 已被「KernelSU 已加载」跳过（本 boot 已跑过），只做 su 验证
@@ -3099,7 +3144,11 @@ class RootChain extends ChangeNotifier {
       await _run98260Verify();
       return;
     }
-    const p = Chain98260Params.verified;
+    // 参数：ksuEnabled（默认开；关 ⇒ KSU_ENABLE=0 跳过整个 KSU 段）
+    //       ksuForceFeatures（启用 su 关 ⇒ su_compat:0；开 ⇒ 空串不下发）
+    final p = Chain98260Params(
+        ksuEnabled: optKsuEnable,
+        ksuForceFeatures: _ksuForceFeaturesValue());
     final tag = new98260Tag();
     tag98260 = tag;
     report98260 = null;
@@ -3110,7 +3159,9 @@ class RootChain extends ChangeNotifier {
         detail: '启动 mrc34（最多 ${p.attempts} 发 / ${p.mrTimeoutSec}s，ONE_SHOT）…');
     phase = '98260 触发 UAF（ONE_SHOT）';
     _log('[98260] 启动：TAG=$tag ATTEMPTS=${p.attempts} MR_TIMEOUT=${p.mrTimeoutSec} '
-        'ONE_SHOT=1 CHAIN_CAP=0 STOP_ON_KSU=1 PURITY_MIN=0 FINIT_KO=$k98260FinitKo');
+        'ONE_SHOT=1 CHAIN_CAP=0 STOP_ON_KSU=1 PURITY_MIN=0 FINIT_KO=$k98260FinitKo '
+        'KSU_ENABLE=${p.ksuEnabled ? 1 : 0} '
+        'KSU_FORCE_FEATURES=${p.ksuForceFeatures.isEmpty ? '-' : p.ksuForceFeatures}');
 
     // 运行前一次性：点屏 / 保持常亮 / 压暗屏幕。
     // ★ 运行期间**不再** spawn 任何 shell（§176：外部进程分配会抢走刚 free 的目标页）。
@@ -3206,8 +3257,20 @@ class RootChain extends ChangeNotifier {
     } else {
       _stage(StageId.cap16, StageStatus.failed, detail: _failDetail98260(rep));
     }
-    // ③ KSU
-    if (rep.cap16Count > 0) {
+    // ③ KSU 模块（「加载 KernelSU 模块」开着才走；关 ⇒ skipped/未启用）
+    final ksuOn = optKsuEnable;
+    final suOn = optSuEnable;
+    if (!ksuOn) {
+      if (rep.ksu.loaded) {
+        // 开关关了但 mrc34 还是加载了（例如旧二进制不认 env）→ 照实记 ok
+        _stage(StageId.ksu, StageStatus.ok,
+            detail: '（「加载 KernelSU 模块」已关，但 mrc34 仍加载了）'
+                'slide=${rep.ksu.slide} · kernelsu Live');
+      } else {
+        _stage(StageId.ksu, StageStatus.skipped,
+            detail: '未启用（已关「加载 KernelSU 模块」）');
+      }
+    } else if (rep.cap16Count > 0) {
       if (rep.ksu.loaded && rep.ksu.finitLoaded && rep.ksu.lateRc == 0) {
         _stage(StageId.ksu, StageStatus.ok,
             detail: 'slide=${rep.ksu.slide} · PATCHED=${rep.ksu.patched} '
@@ -3216,8 +3279,57 @@ class RootChain extends ChangeNotifier {
         _stage(StageId.ksu, StageStatus.failed, detail: _ksuFailDetail98260(rep));
       }
     }
-    // ④ verify
-    if (rep.success) {
+    // ④ verify（su）—— 「启用 su」关 ⇒ 不启用 sucompat / 不做 su 验证
+    final bool ksuLoaded = rep.ksu.loaded;
+    if (!ksuOn) {
+      if (rep.success) {
+        _stage(StageId.verify, StageStatus.ok,
+            detail: rep.ksu.suIdLine.isNotEmpty ? rep.ksu.suIdLine : 'su 可用');
+      } else {
+        _stage(StageId.verify, StageStatus.skipped,
+            detail: '未启用（已关「加载 KernelSU 模块」）');
+      }
+      if (rep.cap16Count > 0) {
+        // 只到 uid0 + enforce=0 + cap16 ⇒ 成功状态叫「已越狱（uid0）」（不是 su 可用）
+        success = true;
+        phase = '已越狱（uid0）';
+        lastError = null;
+        _log('[98260] ★ 已拿到 uid0 + enforce=0 + cap16'
+            '（「加载 KernelSU 模块」已关 ⇒ 未加载 kernelsu / 无 su）');
+        await cleanupAfterSuccess();
+      } else {
+        lastError = _failDetail98260(rep);
+        _log('[98260] 结果：${rep.verdictCode}（${rep.attempts.length}/${rep.attemptsMax} 发，'
+            '命中 ${rep.hitCount}，cap16 ${rep.cap16Count}）');
+        if (!rep.finished) {
+          _log('[98260] ⚠ 日志不完整（没看到 SUCCESS/FAIL/TEND）——可能被停止 / 设备重启 / 通道断开');
+        }
+      }
+    } else if (!suOn) {
+      if (rep.success) {
+        _stage(StageId.verify, StageStatus.ok,
+            detail: '（「启用 su」已关，但 su 仍可用）${rep.ksu.suIdLine}');
+      } else {
+        _stage(StageId.verify, StageStatus.skipped,
+            detail: '未启用（已关「启用 su」）');
+      }
+      if (rep.cap16Count > 0 && ksuLoaded) {
+        success = true;
+        phase = '已越狱 + KSU 模块已加载（未启用 su）';
+        lastError = null;
+        _log('[98260] ★ 已越狱 + KSU 模块已加载（未启用 su）：kernelsu Live；'
+            '「启用 su」关 ⇒ 不启用 sucompat / 不做 su 验证');
+        await cleanupAfterSuccess();
+      } else {
+        lastError =
+            rep.cap16Count > 0 ? _ksuFailDetail98260(rep) : _failDetail98260(rep);
+        _log('[98260] 结果：${rep.verdictCode}（${rep.attempts.length}/${rep.attemptsMax} 发，'
+            '命中 ${rep.hitCount}，cap16 ${rep.cap16Count}）');
+        if (!rep.finished) {
+          _log('[98260] ⚠ 日志不完整（没看到 SUCCESS/FAIL/TEND）——可能被停止 / 设备重启 / 通道断开');
+        }
+      }
+    } else if (rep.success) {
       _stage(StageId.verify, StageStatus.ok,
           detail: rep.ksu.suIdLine.isNotEmpty
               ? rep.ksu.suIdLine

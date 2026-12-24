@@ -202,6 +202,46 @@ void main() {
     });
   });
 
+  group('KSU 两枚开关（预留 env；等 98260 worker 定最终 env 名）', () {
+    test('默认：加载 KernelSU=开、启用 su=开 → 两个键都不下发', () {
+      final kv = kvOf(chain98260Env(tag: tag));
+      expect(Chain98260Params.verified.ksuEnabled, isTrue);
+      expect(Chain98260Params.verified.ksuForceFeatures, '');
+      expect(kv.containsKey(k98260EnvKsuEnable), isFalse);
+      expect(kv.containsKey(k98260EnvKsuForceFeatures), isFalse);
+    });
+
+    test('关掉「加载 KernelSU」→ 下发 KSU_ENABLE=0', () {
+      final kv = kvOf(
+          chain98260Env(tag: tag, p: const Chain98260Params(ksuEnabled: false)));
+      expect(kv[k98260EnvKsuEnable], '0');
+    });
+
+    test('关掉「启用 su」→ 下发 KSU_FORCE_FEATURES=su_compat:0', () {
+      final kv = kvOf(chain98260Env(
+          tag: tag,
+          p: const Chain98260Params(ksuForceFeatures: 'su_compat:0')));
+      expect(kv[k98260EnvKsuForceFeatures], 'su_compat:0');
+      expect(kv.containsKey(k98260EnvKsuEnable), isFalse);
+    });
+
+    test('启动命令也带上（只在开关非默认时）', () {
+      final def = chain98260LaunchCmd(tag: tag);
+      expect(def.contains(k98260EnvKsuEnable), isFalse);
+      expect(def.contains(k98260EnvKsuForceFeatures), isFalse);
+      expect(
+          chain98260LaunchCmd(
+                  tag: tag, p: const Chain98260Params(ksuEnabled: false))
+              .contains('KSU_ENABLE=0'),
+          isTrue);
+      expect(
+          chain98260LaunchCmd(tag: tag,
+                  p: const Chain98260Params(ksuForceFeatures: 'su_compat:0'))
+              .contains('KSU_FORCE_FEATURES=su_compat:0'),
+          isTrue);
+    });
+  });
+
   group('日志路径', () {
     test('cab_<TAG>.log / _h.log / .done', () {
       expect(chain98260CabLog('X1'), '/data/local/tmp/rk/cab_X1.log');

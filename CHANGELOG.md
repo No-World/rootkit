@@ -32,7 +32,28 @@
   `ksud_kernelsu.manager` 归 KernelSU（GPL-2.0，复用 `third_party/kernelsu/` 的声明）。
 - **新增离线单测**：`test/chain98260_env_test.dart`（env 无重复键 / §176 参数钉死 / 启动命令 / 资产真实存在且 pubspec 已声明）、
   `test/chain98260_log_test.dart`（P373 成功全字段 + P375 foreign+half + P363 cap16 + KSU 7 种失败 + 增量/截断）、
-  `test/chain_route_test.dart`（64560↔98260 切换/标题/阶段数、失败建议文案）；`flutter test` 全绿，`flutter analyze` 无 error。
+  `test/chain_route_test.dart`（64560↔98260 切换/标题/阶段数、失败建议文案、CVE 标签、KSU 两枚开关）；
+  `flutter test` 全绿，`flutter analyze` 无 error。
+- **状态监控显示当前路线的 CVE 号（真机确认）**：状态条最前面的胶囊 `CVE-2026-64560` / `CVE-2026-98260`
+  （只显示 CVE 号——`CVE-2026-98260` 本身就说明了路线，去掉了多余的「路线 98260 ·」前缀；`ChainRoute.cve`）；
+  选项→路线说明同样带 CVE 号。真机 UI dump：`CVE-2026-98260`（切 64560 后 `CVE-2026-64560`）。
+- **「自动跳转 KernelSU」根因调查（结论：ksud late-load 干的；未改行为，等主人拍板）**：KernelSU v3.3.1
+  `userspace/ksud/src/late_load.rs:135-147` 第 14 步固定 `am force-stop <package_name>` +
+  `am start -n <package_name>/me.weishu.kernelsu.ui.MainActivity`（重启管理器拿新 ksu fd）；我们传的
+  `--package-name me.weishu.kernelsu` 就是它；`--package-name` 有默认值（`KSU_PACKAGE_NAME`）不传也会跳；
+  64560 不跳是因为它走 `ksupatch+ml2+libksud.so install`、不调 ksud late-load。A/B/C/D 方案与证据见
+  [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md) §9。
+- **设置页只加工两枚 KSU 开关（主人定稿；env 全是占位名，等 98260 worker 定稿对齐）**：
+  · **「加载 KernelSU」总开关**（默认开；`optKsuEnable`，占位 env `KSU_ENABLE=0`）：关 ⇒ 跳过整个 KSU 段，只做 ONE_SHOT 的
+    uid0+enforce=0+cap16（`ksu`/`verify` 阶段标 **skipped 未启用**；成功状态 **「已越狱（uid0）」**，不是 su 可用）。
+  · **「启用 su（su_compat）」开关**（默认开；`optSuEnable`，占位 env `KSU_FORCE_FEATURES=su_compat:0`= finit 的
+    `force_feature=su_compat:0`）：关 ⇒ KernelSU 模块照常加载、其余 KSU 初始化照跑，但不启用 sucompat / 不做 su 验证
+    （成功状态 **「已越狱 + KSU 模块已加载（未启用 su）」**）。
+  · 其它子命令 / feature **不单独做开关**（一套全跑，等价 late-load 全套，只是不从 ksud 走最后的 `am start` 管理器 ⇒ 不自动跳 KSU）；
+    「KSU 初始化步骤（自定义）」9 项组、其它 feature 开关、KSU 子命令开关**均不做**。详见 docs/06 §9.3。
+- 真机补充：不同 boot（`685e347e` / `10cc0806`）98260 各一发成功（2/2）；安装 APK 时 Honor 会弹
+  **指纹验证**（不按/超时 = `User rejected permissions`）；`pm install` 在刚 push 完又 panic 重启后可能报
+  `Failed to parse APK`（设备上文件 md5 不符）→ 重 push 并校 md5 即可。
 - **真机验证（2026-12-25，HONOR MLY-AN00，boot `685e347e`，debug APK v1.0.18-debug，Shizuku-Next 14.0.35-next）：✅ attempt 1/30 一发全链成功**：
   UI 切 98260 → 点开始 → `[98260] shell rc=0（96s）`；cab 日志 `page_freed=1 pfn=0xaeead4 order=1` → `enforce after reap=0`
   → `cap16=1` → `SELF FOUR ZERO` → `attempt 1 达成` → `STOP_ON_KSU`；ksu_load.log：`KSU_SLIDE slide=0x1316000000` →

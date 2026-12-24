@@ -79,6 +79,21 @@ const List<C98260Asset> k98260Assets = [
   C98260Asset('assets/98260/ksud_kernelsu.manager.gz', k98260Ksud),
 ];
 
+/// 「加载 KernelSU 模块」开关的 env 键（**占位名**，等 98260 worker 定最终名后只改这一处 + 测试）。
+///
+/// 语义（待新 mrc34 实现）：
+///   · 开关**开**（默认）⇒ 照旧做 KSU 段（ko_patch → finit(ksu_ready.ko) → ksud 初始化 → su）；
+///   · 开关**关** ⇒ mrc34 **跳过整个 KSU 段**，只做 ONE_SHOT 的 uid0 + enforce=0 + cap16。
+///     ⇒ 关时才下发 `KSU_ENABLE=0`；开时不下发这个键（让 mrc34 用它的默认=开）。
+const String k98260EnvKsuEnable = 'KSU_ENABLE';
+
+/// KSU feature 强制覆盖的 env 键（**占位名**，等 98260 worker 定最终名后只改这一处 + 测试）。
+///
+/// 值是 finit_module 的 `force_feature=<值>` 里的那串，形式 `name:0/1[,name:0/1…]`。
+/// 模块加载时生效（kernel/policy/feature.c 的 force_feature 参数；forced 的值会跳过 `.feature_config`）。
+/// 当前只用它下「启用 su」开关：su 关 ⇒ `su_compat:0`；su 开 ⇒ 不下发。
+const String k98260EnvKsuForceFeatures = 'KSU_FORCE_FEATURES';
+
 /// 98260 路线参数（默认 = §176 验证过的那套：P373–P379 5/5 全链）
 class Chain98260Params {
   /// 同一 boot 内最多打多少发（ATTEMPTS）。命中率 ≈24%（命中）→ cap16 ≈64%（无外来抢页）；
@@ -95,11 +110,24 @@ class Chain98260Params {
   /// finit 的自制模块路径（FINIT_KO）
   final String finitKo;
 
+  /// 「加载 KernelSU 模块」开关（默认**开**；见 [k98260EnvKsuEnable]）。
+  ///
+  /// 关 ⇒ 跳过整个 KSU 段（不加载 kernelsu），只做 ONE_SHOT 的 uid0+enforce=0+cap16。
+  /// 注：当前 mrc34 (p5h) 还不认识这个 env 键；等新 mrc34 给出最终 env 名后把 [k98260EnvKsuEnable] 改掉。
+  final bool ksuEnabled;
+
+  /// KSU feature 强制覆盖串（`name:0/1[,name:0/1…]`；空串 = 不下发）。
+  ///
+  /// 当前只用它下「启用 su」开关：su 关 ⇒ `su_compat:0`；su 开（默认）⇒ 空串（不下发）。
+  final String ksuForceFeatures;
+
   const Chain98260Params({
     this.attempts = 30,
     this.mrTimeoutSec = 1800,
     this.slabMinMine = 28,
     this.finitKo = k98260FinitKo,
+    this.ksuEnabled = true,
+    this.ksuForceFeatures = '',
   });
 
   /// 与 §176 §6 / §9 的「真机验证清单」逐项一致
@@ -159,6 +187,12 @@ Map<String, String> chain98260EnvMap({
       'HALF_FALLBACK_AH': '1',
       'SLAB_MIN_MINE': '${p.slabMinMine}',
       'FINIT_KO': p.finitKo,
+      // 「加载 KernelSU 模块」开关（默认开）：关时下发 `KSU_ENABLE=0`（跳过整个 KSU 段）；
+      // 开时**不下发**（让 mrc34 用默认=开）。
+      if (!p.ksuEnabled) k98260EnvKsuEnable: '0',
+      // 「启用 su」（su_compat feature）关时说 `KSU_FORCE_FEATURES=su_compat:0`；开时不下发。
+      if (p.ksuForceFeatures.isNotEmpty)
+        k98260EnvKsuForceFeatures: p.ksuForceFeatures,
     };
 
 /// 设备侧 env 串（`k=v` 以空格分隔；值里不含空格）

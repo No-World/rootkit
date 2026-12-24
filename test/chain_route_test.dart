@@ -146,4 +146,19 @@ SU_CTX_RC=0
     expect(t.contains('没抢到页'), isFalse);
     expect(t.contains('抢走'), isFalse);
   });
+
+  test('KSU 两枚开关：① 加载 KernelSU 默认开 ② 启用 su 默认开；setOptions 能切', () async {
+    final c = RootChain();
+    expect(c.optKsuEnable, isTrue);
+    expect(c.optSuEnable, isTrue);
+    expect(kSuCompatForceOff, 'su_compat:0');
+    await c.setOptions(ksuEnable: false);
+    expect(c.optKsuEnable, isFalse);
+    await c.setOptions(ksuEnable: true, suEnable: false);
+    expect(c.optKsuEnable, isTrue);
+    expect(c.optSuEnable, isFalse);
+    await c.setOptions(suEnable: true);
+    expect(c.optSuEnable, isTrue);
+  });
+
 }
