@@ -17,10 +17,10 @@ TAG=${TAG:-34}
 #        ah/pipe 都是 miss（没抢到页）」。
 if [ "${REACTOR_ON:-0}" = "1" ]; then NR_ENV=""; else NR_ENV="NO_REACTOR=1"; fi
 PMIN=${PURITY_MIN:-32}
-L=/data/local/tmp/rk/cab_${TAG}.log
-H=/data/local/tmp/rk/cab_${TAG}_h.log
-rm -f /data/local/tmp/rk/cab_${TAG}.done
-trap 'touch /data/local/tmp/rk/cab_${TAG}.done' EXIT INT TERM HUP
+L=/data/local/tmp/rk/rk98260_${TAG}.log
+H=/data/local/tmp/rk/rk98260_${TAG}_h.log
+rm -f /data/local/tmp/rk/rk98260_${TAG}.done
+trap 'touch /data/local/tmp/rk/rk98260_${TAG}.done' EXIT INT TERM HUP
 rm -f "$L" "$H"
 touch "$L" "$H"; chmod 666 "$L" "$H"
 echo "TSTART $(date +%s.%N)" >> "$L"
@@ -54,13 +54,13 @@ EXPIRE_BASE=${EXPIRE_BASE:-3600} POLL_MS=30000 RING_KB=${RING_KB:-8192} WATCH_MS
 JUDGE_SELFPROBE=${JUDGE_SELFPROBE:-0} JUDGE_RESCAN=${JUDGE_RESCAN:-0} NO_JUDGE_DIAG=${NO_JUDGE_DIAG:-1} NO_FILTER=1 NO_SELFTEST=1 NO_EARLY_EXIT=1 $NR_ENV NO_AIO=${NO_AIO:-1} NO_PKSPRAY=1 NO_PSPRAY=1 \
 PCP_PROBE=${PCP_PROBE:-0} DUMP_FREE_FULL=${DUMP_FREE_FULL:-0} REAP_ON_MISS=${REAP_ON_MISS:-0} TRACE_SPRAY=${TRACE_SPRAY:-0} ALLOC_HIST=${ALLOC_HIST:-0} TRACE_LAG=${TRACE_LAG:-0} PCPINFO=${PCPINFO:-0} EXTFRAG=${EXTFRAG:-0} PCP_FLOOD=${PCP_FLOOD:-0} MOVSPRAY=${MOVSPRAY:-0} MOVSPRAY_MODE=${MOVSPRAY_MODE:-memfd} AHIST_AFTER_MOV=${AHIST_AFTER_MOV:-0} CPU_SAMPLE=${CPU_SAMPLE:-0} CPU_SAMPLE_N=${CPU_SAMPLE_N:-13} SBLING=${SBLING:-0} PC98260_CHURN_ROUNDS=${PC98260_CHURN_ROUNDS:-} PC98260_CHURN_PER_CPU=${PC98260_CHURN_PER_CPU:-} STREAM_WRITES_O=${STREAM_WRITES_O:-} \
 NO_PIPE=1 NO_CREDW=1 NO_PTRW=1 \
-timeout ${MR_TIMEOUT:-150} ./mrc34 --attempts ${ATTN:-1} --log "$L" >/dev/null 2>&1 &
+timeout ${MR_TIMEOUT:-150} ./rk98260 --attempts ${ATTN:-1} --log "$L" >/dev/null 2>&1 &
 TPID=$!
 if [ -n "${PURITY_ABORT_INPROC_ENV:-}" ]; then
   wait $TPID 2>/dev/null; RC=$?
   echo "TEND $(date +%s.%N)" >> "$L"
   echo "rc=$RC" >> "$L"
-  touch /data/local/tmp/rk/cab_${TAG}.done
+  touch /data/local/tmp/rk/rk98260_${TAG}.done
   exit 0
 fi
 # ★★★★★ 2026-12-24（§176）：PMIN=0（关闭 purity 看门狗）⇒ **完全跳过守卫循环**，直接 wait。
@@ -85,4 +85,4 @@ wait $TPID 2>/dev/null; RC=$?
 fi
 echo "TEND $(date +%s.%N)" >> "$L"
 echo "rc=$RC" >> "$L"
-touch /data/local/tmp/rk/cab_${TAG}.done
+touch /data/local/tmp/rk/rk98260_${TAG}.done

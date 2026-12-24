@@ -128,10 +128,10 @@ void main() {
   group('启动命令', () {
     final cmd = chain98260LaunchCmd(tag: tag);
 
-    test('在 /data/local/tmp/rk 下跑，加载 env 后 sh cabB.sh', () {
+    test('在 /data/local/tmp/rk 下跑，加载 env 后 sh rk98260_run.sh', () {
       expect(cmd, startsWith('cd /data/local/tmp/rk && '));
       expect(cmd.contains('env TAG=$tag '), isTrue);
-      expect(cmd.contains(' sh cabB.sh;'), isTrue);
+      expect(cmd.contains(' sh rk98260_run.sh;'), isTrue);
       expect(cmd.contains('ONE_SHOT=1'), isTrue);
       expect(cmd.contains('FINIT_KO=/data/local/tmp/rk/module.ko'), isTrue);
       expect(cmd.endsWith(r'echo __RC=$?'), isTrue);
@@ -140,8 +140,8 @@ void main() {
     test('开跑前清掉旧日志/旧产物（ksu_load.log 与 finit.log 是 O_APPEND 打开的！）', () {
       // 不清的话：上次的 KSU_FINIT ok=1 / SU_ID_RC=0 会被混进本次解析 ⇒ 假成功
       expect(cmd.contains('rm -f '), isTrue);
-      expect(cmd.contains('/data/local/tmp/rk/cab_$tag.done'), isTrue);
-      expect(cmd.contains('/data/local/tmp/rk/cab_$tag.log'), isTrue);
+      expect(cmd.contains('/data/local/tmp/rk/rk98260_$tag.done'), isTrue);
+      expect(cmd.contains('/data/local/tmp/rk/rk98260_$tag.log'), isTrue);
       expect(cmd.contains('/data/local/tmp/rk/ksu_load.log'), isTrue);
       expect(cmd.contains('/data/local/tmp/rk/finit.log'), isTrue);
       expect(cmd.contains('/data/local/tmp/rk/ksu_ready.ko'), isTrue);
@@ -160,20 +160,21 @@ void main() {
     });
   });
 
-  group('资产清单（8 件）', () {
-    test('设备路径不重复、涵盖 mrc34/cabB/tiny/module.ko/ksu 件', () {
+  group('资产清单（9 件，§177 全在 /data/local/tmp/rk/）', () {
+    test('设备路径不重复、涵盖 rk98260/rk98260_run.sh/kopatch/tiny/module.ko/ksu 件/libadbroot', () {
       final paths = k98260Assets.map((a) => a.path).toSet();
-      expect(k98260Assets.length, 8);
+      expect(k98260Assets.length, 9);
       expect(paths.length, k98260Assets.length);
       expect(paths, {
-        '/data/local/tmp/rk/mrc34',
-        '/data/local/tmp/rk/cabB.sh',
+        '/data/local/tmp/rk/rk98260',
+        '/data/local/tmp/rk/rk98260_run.sh',
+        '/data/local/tmp/rk/rk98260_kopatch',
         '/data/local/tmp/rk/tiny',
         '/data/local/tmp/rk/module.ko',
-        '/data/local/tmp/magic/ksu-template.ko',
-        '/data/local/tmp/magic/ko_patch',
-        '/data/local/tmp/magic/syms_61258.txt',
-        '/data/local/tmp/magic/ksud_kernelsu.manager',
+        '/data/local/tmp/rk/ksu-template.ko',
+        '/data/local/tmp/rk/syms_61258.txt',
+        '/data/local/tmp/rk/ksud_kernelsu.manager',
+        '/data/local/tmp/rk/libadbroot.so',
       });
     });
 
@@ -181,16 +182,16 @@ void main() {
       Map<String, C98260Asset> byPath = {
         for (final a in k98260Assets) a.path: a
       };
-      expect(byPath['/data/local/tmp/rk/mrc34']!.gz, isTrue);
-      expect(byPath['/data/local/tmp/rk/cabB.sh']!.gz, isFalse);
+      expect(byPath['/data/local/tmp/rk/rk98260']!.gz, isTrue);
+      expect(byPath['/data/local/tmp/rk/rk98260_run.sh']!.gz, isFalse);
+      expect(byPath['/data/local/tmp/rk/rk98260_kopatch']!.gz, isTrue);
       expect(byPath['/data/local/tmp/rk/tiny']!.gz, isFalse);
       expect(byPath['/data/local/tmp/rk/module.ko']!.gz, isFalse);
       expect(byPath['/data/local/tmp/rk/module.ko']!.uniqueModuleName, isTrue);
-      expect(byPath['/data/local/tmp/magic/ksu-template.ko']!.gz, isTrue);
-      expect(byPath['/data/local/tmp/magic/ko_patch']!.gz, isTrue);
-      expect(byPath['/data/local/tmp/magic/syms_61258.txt']!.gz, isFalse);
-      expect(byPath['/data/local/tmp/magic/ksud_kernelsu.manager']!.gz,
-          isTrue);
+      expect(byPath['/data/local/tmp/rk/ksu-template.ko']!.gz, isTrue);
+      expect(byPath['/data/local/tmp/rk/syms_61258.txt']!.gz, isFalse);
+      expect(byPath['/data/local/tmp/rk/ksud_kernelsu.manager']!.gz, isTrue);
+      expect(byPath['/data/local/tmp/rk/libadbroot.so']!.gz, isTrue);
       // 只有 module.ko 需要唯一化（pwn4 → pwnX，同一 boot 允许多次加载）
       expect(k98260Assets.where((a) => a.uniqueModuleName).length, 1);
     });
@@ -202,51 +203,51 @@ void main() {
     });
   });
 
-  group('KSU 两枚开关（预留 env；等 98260 worker 定最终 env 名）', () {
+  group('KSU 两枚开关（§177 env 定稿：KSU_ENABLE / SU_ENABLE）', () {
     test('默认：加载 KernelSU=开、启用 su=开 → 两个键都不下发', () {
       final kv = kvOf(chain98260Env(tag: tag));
       expect(Chain98260Params.verified.ksuEnabled, isTrue);
-      expect(Chain98260Params.verified.ksuForceFeatures, '');
+      expect(Chain98260Params.verified.suEnabled, isTrue);
       expect(kv.containsKey(k98260EnvKsuEnable), isFalse);
-      expect(kv.containsKey(k98260EnvKsuForceFeatures), isFalse);
+      expect(kv.containsKey(k98260EnvSuEnable), isFalse);
     });
 
     test('关掉「加载 KernelSU」→ 下发 KSU_ENABLE=0', () {
       final kv = kvOf(
           chain98260Env(tag: tag, p: const Chain98260Params(ksuEnabled: false)));
       expect(kv[k98260EnvKsuEnable], '0');
+      expect(kv.containsKey(k98260EnvSuEnable), isFalse);
     });
 
-    test('关掉「启用 su」→ 下发 KSU_FORCE_FEATURES=su_compat:0', () {
-      final kv = kvOf(chain98260Env(
-          tag: tag,
-          p: const Chain98260Params(ksuForceFeatures: 'su_compat:0')));
-      expect(kv[k98260EnvKsuForceFeatures], 'su_compat:0');
+    test('关掉「启用 su」→ 下发 SU_ENABLE=0', () {
+      final kv = kvOf(
+          chain98260Env(tag: tag, p: const Chain98260Params(suEnabled: false)));
+      expect(kv[k98260EnvSuEnable], '0');
       expect(kv.containsKey(k98260EnvKsuEnable), isFalse);
     });
 
     test('启动命令也带上（只在开关非默认时）', () {
       final def = chain98260LaunchCmd(tag: tag);
       expect(def.contains(k98260EnvKsuEnable), isFalse);
-      expect(def.contains(k98260EnvKsuForceFeatures), isFalse);
+      expect(def.contains(k98260EnvSuEnable), isFalse);
       expect(
           chain98260LaunchCmd(
                   tag: tag, p: const Chain98260Params(ksuEnabled: false))
               .contains('KSU_ENABLE=0'),
           isTrue);
       expect(
-          chain98260LaunchCmd(tag: tag,
-                  p: const Chain98260Params(ksuForceFeatures: 'su_compat:0'))
-              .contains('KSU_FORCE_FEATURES=su_compat:0'),
+          chain98260LaunchCmd(
+                  tag: tag, p: const Chain98260Params(suEnabled: false))
+              .contains('SU_ENABLE=0'),
           isTrue);
     });
   });
 
   group('日志路径', () {
-    test('cab_<TAG>.log / _h.log / .done', () {
-      expect(chain98260CabLog('X1'), '/data/local/tmp/rk/cab_X1.log');
-      expect(chain98260HelperLog('X1'), '/data/local/tmp/rk/cab_X1_h.log');
-      expect(chain98260Done('X1'), '/data/local/tmp/rk/cab_X1.done');
+    test('rk98260_<TAG>.log / _h.log / .done（§177 改名）', () {
+      expect(chain98260CabLog('X1'), '/data/local/tmp/rk/rk98260_X1.log');
+      expect(chain98260HelperLog('X1'), '/data/local/tmp/rk/rk98260_X1_h.log');
+      expect(chain98260Done('X1'), '/data/local/tmp/rk/rk98260_X1.done');
     });
   });
 
@@ -263,8 +264,6 @@ void main() {
     test('第三方许可声明也在仓库里且在 APK 里', () {
       final pub = File('pubspec.yaml').readAsStringSync();
       for (final p in const [
-        'assets/third_party/magicroot/COPYING',
-        'assets/third_party/magicroot/NOTICE',
         'assets/third_party/kernelsu/COPYING',
         'assets/third_party/kernelsu/NOTICE',
       ]) {
@@ -273,15 +272,18 @@ void main() {
       }
     });
 
-    test('大件不是空壳（至少几百 KB；cabB.sh 含 PURITY_MIN 看门狗开关）', () {
-      expect(File('assets/98260/mrc34.gz').lengthSync(), greaterThan(400 * 1024));
+    test('大件不是空壳（§177 新文件；rk98260_run.sh 含 PURITY_MIN 看门狗开关）', () {
+      expect(File('assets/98260/rk98260.gz').lengthSync(), greaterThan(400 * 1024));
+      expect(File('assets/98260/rk98260_kopatch.gz').lengthSync(),
+          greaterThan(200 * 1024));
       expect(File('assets/98260/ksud_kernelsu.manager.gz').lengthSync(),
           greaterThan(3 * 1024 * 1024));
-      expect(File('assets/98260/ko_patch.gz').lengthSync(), greaterThan(4 * 1024));
-      // cabB_lf2.sh 的关键行：PMIN=0 时跳过看门狗循环（§176 主因修复）
-      expect(File('assets/98260/cabB.sh').readAsStringSync(),
+      expect(File('assets/98260/libadbroot.so.gz').lengthSync(),
+          greaterThan(2 * 1024));
+      // rk98260_run.sh 的关键行：PMIN=0 时跳过看门狗循环（§176 主因修复）
+      expect(File('assets/98260/rk98260_run.sh').readAsStringSync(),
           contains('PURITY_MIN'));
-      expect(File('assets/98260/cabB.sh').readAsStringSync(),
+      expect(File('assets/98260/rk98260_run.sh').readAsStringSync(),
           contains('CAB_WATCHDOG'));
       // 符号表 226 行（§174：_printk 0xffffffc08012c944）
       final syms = File('assets/98260/syms_61258.txt').readAsStringSync();

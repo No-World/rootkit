@@ -107,7 +107,7 @@ cp android/key.properties.example android/key.properties    # 填自己的 keyst
 - `lib/chain98260_env.dart` / `lib/chain98260_log.dart`：**CVE-2026-98260 独立路线**（ONE_SHOT 一发全链）的
   env/命令构造与日志解析（纯 Dart，可离线单测；见 [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md)）
 - `assets/`：x645(exploit)、pc(候选探针)、module.ko(pwn4 模块)、ml2(加载器)、ksupatch、ksu_template.ko
-- `assets/98260/`：98260 路线资产（mrc34 / cabB.sh / tiny / ko_patch / syms_61258.txt / ksud_kernelsu.manager）
+- `assets/98260/`（§177 改名 + 自研 kopatch）：`rk98260`（ONE_SHOT 全链二进制）/ `rk98260_run.sh`（设备侧 runner）/ `rk98260_kopatch`（自研，按当场 slide 给 KSU 模板打补丁）/ `tiny` / `syms_61258.txt` / `ksud_kernelsu.manager` / `libadbroot.so`（KernelSU 的）；`module.ko` 与 `ksu_template.ko` 复用 64560 的资产
 
 ---
 
@@ -286,9 +286,10 @@ python3 scripts/mk_symtab.py kallsyms_<ver>.txt assets/kallsyms_<ver>.bin.gz
 | 素材 | 用途 | 来源 |
 |---|---|---|
 | `assets/github.svg` | 顶栏 GitHub 猫图标 | https://github.com/simple-icons/simple-icons（CC0） |
-| `assets/98260/{mrc34.gz,cabB.sh,tiny}` | 98260 路线的 OneShot 全链二进制与设备脚本 | 自研 clean-room clone（lab `mr-clone`） |
-| `assets/98260/ko_patch.gz` | 按本 boot 的 slide 给 KernelSU 模板打补丁（vermagic + 225 符号 + track_throne） | MagicRoot 的 `ko_patch.c`/`throne_patch.c`（AGPL-3.0，源码在 [`third_party/magicroot/`](third_party/magicroot/)） |
-| `assets/98260/ksud_kernelsu.manager.gz` | KernelSU 用户态 ksud（`late-load` 装 su / `/data/adb`） | KernelSU |
+| `assets/98260/{rk98260.gz,rk98260_run.sh,tiny}` | 98260 路线的 OneShot 全链二进制与设备 runner（§177 改名） | 自研 clean-room clone（lab `rk98260`） |
+| `assets/98260/rk98260_kopatch.gz` | 按本 boot 的 slide 给 KernelSU 模板打补丁（vermagic + 225 符号 SHN_ABS；§177 自研，不再用 MagicRoot 的 ko_patch） | 自研（`lab/rk98260/rk98260_kopatch.c`） |
+| `assets/98260/ksud_kernelsu.manager.gz` | KernelSU 用户态 ksud（§177 默认 `KSU_MODE=install`：固定全套子命令 install/feature/post-fs-data/services/boot-completed/sepolicy/resetprop/initrc/su） | KernelSU |
+| `assets/98260/libadbroot.so.gz` | KernelSU 的 libadbroot.so（`ksud install --libadbroot` 用） | KernelSU 管理器 APK |
 | 漏洞编号 CVE-2026-64560 | 内核 `posix-cpu-timers` 在 exec 竞态下的 UAF | 本项目自研 PoC，见 [`docs/01-cve-2026-64560.md`](docs/01-cve-2026-64560.md) |
 | `assets/` 下的原生载荷 | exploit / 候选探针 / 内核模块 / 加载器 / 符号表 | 本项目自行编译；原生源码在本地 `../cve-2026-64560`（未随本仓库发布） |
 
@@ -323,11 +324,12 @@ CI `build-debug` 绿了才合并。发版 = 合并进 `main` → 打 tag → 发
 | 组件 | 许可证 |
 |---|---|
 | KernelSU（`assets/ksu_template.ko*`、`assets/98260/ksud_kernelsu.manager.gz`） | GPL-2.0；对应源码、修改工具与 NOTICE 见 [`third_party/kernelsu/`](third_party/kernelsu/) |
-| MagicRoot（`assets/98260/ko_patch.gz`：ko_patch + throne_patch） | AGPL-3.0；对应源码、构建说明与 NOTICE 见 [`third_party/magicroot/`](third_party/magicroot/) |
 | Shizuku API / Provider | Apache-2.0 |
 | flutter_svg | MIT |
 | Simple Icons（`assets/github.svg`） | CC0-1.0 |
 
 分发本项目的 APK 或二进制时，请同时遵守上述第三方许可证；尤其是 KernelSU 的 GPL-2.0 义务。
+
+> §177（2026-12-25）起，98260 路线改为**全自研**：二进制 `rk98260` / `rk98260_kopatch` 都是本仓库自己的代码，不再使用 MagicRoot 的 `ko_patch`（`third_party/magicroot` 与 AGPL 声明已删除）；`ksud_kernelsu.manager` 与 `libadbroot.so` 是 KernelSU 的文件（GPL-2.0，同 `third_party/kernelsu/` 声明）。
 
 `assets/ksu_template.ko` 是 KernelSU v3.3.1 的官方 LKM（SHA256 `7e25d68419d08535d35e3630d9f0ff1a08e97a7026d36e878991eecb13554d9f`），本仓库的 `third_party/kernelsu/source/kernel/` 是其完整对应源码；APK 内也随包携带 `assets/third_party/kernelsu/COPYING` 与 `NOTICE`。

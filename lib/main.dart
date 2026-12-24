@@ -1182,7 +1182,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     title: const Text('路线', style: TextStyle(fontSize: 14)),
                     subtitle: Text(
                         chain.route == ChainRoute.c98260
-                            ? '${ChainRoute.c98260.cve}：ONE_SHOT 一发全链（uid0+enforce=0+cap16 → 当场 slide/ko_patch → '
+                            ? '${ChainRoute.c98260.cve}：ONE_SHOT 一发全链（uid0+enforce=0+cap16 → 当场 slide/kopatch → '
                                 'finit(KernelSU) → ksud → su）。固定参数：ATTEMPTS=30 / MR_TIMEOUT=1800 / '
                                 'PURITY_MIN=0；要求干净 boot（Enforcing、load ≤ 25、无 kernelsu）'
                             : '${ChainRoute.c64560.cve}：原 8 阶段链（permissive → 候选 cred → 零写 cap_bset → '
@@ -1336,10 +1336,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     title: const Text('加载 KernelSU',
                         style: TextStyle(fontSize: 14)),
                     subtitle: const Text(
-                        '98260 路线。默认开：照旧加载 KernelSU（ko_patch → finit(KernelSU) → '
+                        '98260 路线。默认开：照旧加载 KernelSU（kopatch → finit(KernelSU) → '
                         'ksud 初始化 → su）。关：跳过整个 KSU 段，只做 ONE_SHOT 的 uid0 + enforce=0 + cap16'
                         '（KSU/su 阶段显示 skipped；成功状态「已越狱（uid0）」）。'
-                        'env 名预留 KSU_ENABLE=0（等 98260 worker 定名）',
+                        'env：关时下发 KSU_ENABLE=0',
                         style: TextStyle(fontSize: 11)),
                     onChanged: (v) async {
                       await chain.setOptions(ksuEnable: v);
@@ -1355,7 +1355,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     subtitle: const Text(
                         '98260 路线。默认开。关：KernelSU 模块照常加载、其余 KSU 初始化照跑，'
                         '但不启用 sucompat、不做 su 验证（成功状态「已越狱 + KSU 模块已加载（未启用 su）」）。'
-                        'env 名预留 KSU_FORCE_FEATURES=su_compat:0（= finit 的 force_feature）',
+                        'env：关时下发 SU_ENABLE=0（并 ksud feature set su_compat 0）',
                         style: TextStyle(fontSize: 11)),
                     onChanged: (v) async {
                       await chain.setOptions(suEnable: v);

@@ -68,20 +68,19 @@ flutter:
     - assets/ksu_template.ko.gz
     - assets/koquery.gz
     - assets/kallsyms_6.12.58.bin.gz
-    # CVE-2026-98260 路线（ONE_SHOT 一发全链；见 docs/06-cve-2026-98260-route.md）
-    - assets/98260/mrc34.gz
-    - assets/98260/cabB.sh
+    # CVE-2026-98260 路线（ONE_SHOT 一发全链；§177 改名 + 自研 kopatch；见 docs/06-cve-2026-98260-route.md）
+    - assets/98260/rk98260.gz
+    - assets/98260/rk98260_run.sh
+    - assets/98260/rk98260_kopatch.gz
     - assets/98260/tiny
-    - assets/98260/ko_patch.gz
     - assets/98260/syms_61258.txt
     - assets/98260/ksud_kernelsu.manager.gz
+    - assets/98260/libadbroot.so.gz
     - assets/qr_wechat.png
     - assets/qr_alipay.png
     - assets/github.svg
     - assets/third_party/kernelsu/COPYING
     - assets/third_party/kernelsu/NOTICE
-    - assets/third_party/magicroot/COPYING
-    - assets/third_party/magicroot/NOTICE
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

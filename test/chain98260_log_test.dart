@@ -461,4 +461,84 @@ rc=0
       expect(r.finit.ko, '/data/local/tmp/rk/module.ko');
     });
   });
+
+
+  group('§177 KSU 段（KSU_MODE=install 子命令全套 / SU_ENABLE=0 / late-load）', () {
+    const slideOk =
+        'KSU_SLIDE kallsyms_printk=0xffffffd10052c944 syms_printk=0xffffffc08012c944 slide=0x1080400000\n';
+    const patchedOk =
+        'PATCHED=225 MISSING=0 REPAIRED=0 VERMAGIC=6.12.58-android16-6-g3a7ac1674240-abogki541502914-4k SMP preempt mod_unload modversions aarch64\nKO_PATCH_RC=0\n';
+    const fintOk = 'KSU_FINIT ok=1 rc=0 errno=0 params=[allow_shell=1]\nKSU_MODS=1\n';
+    const stepsAllOk =
+        'KSU_MODE=install SU_ENABLE=1 KSU_STEPS=install,feature,post-fs-data,service,boot-completed,sepolicy,resetprop,initrc,su\n'
+        'KSU_INSTALL_RC=0\nKSU_FEATURE_RC=0\nKSU_PFD_RC=0\nKSU_SVC_RC=0\nKSU_BC_RC=0\n'
+        'KSU_SEPOLICY_RC=0\nKSU_SEPOLICY_RC=0\nKSU_RESETPROP_RC=0\nKSU_INITRC_RC=0\n';
+
+    test('KSU_MODE=install 子命令全 RC=0 + su 用 → ok', () {
+      final ksu = '$slideOk$patchedOk$fintOk$stepsAllOk'
+          'kernelsu 221184 0 - Live 0xffffffd1000f2000 (O)\n'
+          'uid=0(root) gid=0(root) context=u:r:ksu:s0\nSU_ID_RC=0\nu:r:ksu:s0\nSU_CTX_RC=0\n';
+      final r = parse98260Logs(cabLog: cabHitCap16, ksuLog: ksu);
+      expect(r.ksu.mode, 'install');
+      expect(r.ksu.stepRcs.length, 9);
+      expect(r.ksu.stepRcs.every((e) => e == 0), isTrue);
+      expect(r.ksu.tailOk, isTrue);
+      expect(r.ksu.suWasEnabled, isTrue);
+      expect(r.ksu.suOk, isTrue);
+      expect(r.success, isTrue);
+      expect(r.verdictCode, C98260Verdict.ok);
+    });
+
+    test('install 子命令有失败步（KSU_FEATURE_RC=1）→ ksu-steps', () {
+      final ksu = '$slideOk$patchedOk$fintOk'
+          '${stepsAllOk.replaceFirst('KSU_FEATURE_RC=0', 'KSU_FEATURE_RC=1')}'
+          'kernelsu 221184 0 - Live 0xffffffd1000f2000 (O)\n'
+          'uid=0(root) context=u:r:ksu:s0\nSU_ID_RC=0\nu:r:ksu:s0\nSU_CTX_RC=0\n';
+      final r = parse98260Logs(cabLog: cabHitCap16, ksuLog: ksu);
+      expect(r.ksu.stepsOk, isFalse);
+      expect(r.ksu.tailOk, isFalse);
+      expect(r.verdictCode, C98260Verdict.ksuSteps);
+      expect(r.success, isFalse);
+    });
+
+    test('SU_ENABLE=0（feature set su_compat 0，无 su 验证）→ suWasEnabled=false，不判 su', () {
+      final ksu = '$slideOk$patchedOk$fintOk'
+          'KSU_MODE=install SU_ENABLE=0 KSU_STEPS=install,feature,post-fs-data,service,boot-completed,sepolicy,resetprop,initrc,su\n'
+          'KSU_INSTALL_RC=0\nKSU_FEATURE_RC=0\nKSU_PFD_RC=0\nKSU_SVC_RC=0\nKSU_BC_RC=0\nKSU_SEPOLICY_RC=0\n'
+          'KSU_RESETPROP_RC=0\nKSU_INITRC_RC=0\n'
+          "Feature 'su_compat' set to 0 (disabled)\nKSU_SUCOMPAT_SET0_RC=0\n"
+          'kernelsu 221184 0 - Live 0xffffffd1000f2000 (O)\nSU_ENABLE=0\n';
+      final k = parse98260Logs(cabLog: cabHitCap16, ksuLog: ksu).ksu;
+      expect(k.suEnable, 0);
+      expect(k.suEnableOffLine, isTrue);
+      expect(k.suWasEnabled, isFalse);
+      expect(k.suCompatDisabled, isTrue);
+      expect(k.suCompatSet0Rc, 0);
+      expect(k.suOk, isFalse);
+      expect(k.tailOk, isTrue);
+      expect(k.loaded, isTrue);
+    });
+
+    test('KSU_MODE=late-load 仍按 KSU_LATE_RC 判', () {
+      final ksu = '$slideOk$patchedOk$fintOk'
+          'KSU_MODE=late-load SU_ENABLE=1 KSU_STEPS=install,feature\nKSU_LATE_RC=0\n'
+          'kernelsu 221184 0 - Live\nuid=0(root) context=u:r:ksu:s0\nSU_ID_RC=0\nu:r:ksu:s0\nSU_CTX_RC=0\n';
+      final r = parse98260Logs(cabLog: cabHitCap16, ksuLog: ksu);
+      expect(r.ksu.isLateLoadMode, isTrue);
+      expect(r.ksu.tailOk, isTrue);
+      expect(r.verdictCode, C98260Verdict.ok);
+      final bad = ksu.replaceFirst('KSU_LATE_RC=0', 'KSU_LATE_RC=1');
+      final r2 = parse98260Logs(cabLog: cabHitCap16, ksuLog: bad);
+      expect(r2.ksu.tailOk, isFalse);
+      expect(r2.verdictCode, C98260Verdict.ksuLate);
+    });
+
+    test('KSU_FINIT 带 params=[…] 仍能解析', () {
+      final k =
+          parse98260Logs(cabLog: cabHitCap16, ksuLog: '$slideOk$patchedOk$fintOk').ksu;
+      expect(k.finitOk, isTrue);
+      expect(k.finitErrno, 0);
+      expect(k.mods, 1);
+    });
+  });
 }

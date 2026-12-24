@@ -62,8 +62,8 @@ enum StageId {
 
 /// 两条路线（**独立路线**，见 docs/06-cve-2026-98260-route.md）
 ///   · c64560：原 8 阶段链（默认，保留可切换/回退）
-///   · c98260：CVE-2026-98260 ONE_SHOT 一发全链（uid0+enforce=0+cap16 → slide → ko_patch →
-///     finit(module.ko) → finit(kernelsu) → ksud late-load → su）
+///   · c98260：CVE-2026-98260 ONE_SHOT 一发全链（uid0+enforce=0+cap16 → slide → kopatch →
+///     finit(module.ko) → finit(kernelsu) → ksud 子命令（§177 默认 KSU_MODE=install）→ su）
 enum ChainRoute { c64560, c98260 }
 
 /// 两条路线各自对应的 CVE 编号（App 的状态监控 / 选项里直接显示这个）
@@ -75,11 +75,6 @@ extension ChainRouteInfo on ChainRoute {
   /// （不再拼「路线 98260」前缀：CVE 号本身就说明用的是哪条链路）
   String get cve => this == ChainRoute.c98260 ? kCve98260 : kCve64560;
 }
-
-/// KernelSU v3.3.1 的 `su_compat` feature 开关（「启用 su」）：
-/// 默认开。关 ⇒ 通过 finit 的 `force_feature=su_compat:0` 强制关闭（env 占位 `KSU_FORCE_FEATURES`，
-/// 见 `chain98260_env.dart`）：KSU 模块照常加载，但不启用 sucompat / 不做 su 验证。
-const String kSuCompatForceOff = 'su_compat:0';
 
 const Map<StageId, String> stageTitles = {
   StageId.env: '环境检查 · 部署资产',
@@ -97,7 +92,7 @@ const Map<StageId, String> stageTitles98260 = {
   StageId.env: '环境检查 · 部署 98260 资产',
   StageId.uaf: '① 触发 UAF · 抢页（ONE_SHOT）',
   StageId.cap16: '② uid0 + enforce=0 + cap16 → finit(module.ko)',
-  StageId.ksu: '③ 当场 slide → ko_patch → finit(KernelSU) → ksud',
+  StageId.ksu: '③ 当场 slide → kopatch → finit(KernelSU) → ksud',
   StageId.verify: '④ su 验证（u:r:ksu:s0）',
 };
 
@@ -147,7 +142,7 @@ class RootChain extends ChangeNotifier {
     _rebuildStages();
   }
 
-  /// 当前路线的资产数：64560 = 4 件；98260 = 8 件（含 magic/ 下的 KSU 件）
+  /// 当前路线的资产数：64560 = 4 件；98260 = 9 件（§177：全部在 /data/local/tmp/rk/）
   int get assetTotal =>
       route == ChainRoute.c98260 ? k98260Assets.length : 4;
 
@@ -264,7 +259,7 @@ class RootChain extends ChangeNotifier {
   ///
   /// 关 ⇒ 跳过整个 KSU 段（不加载 kernelsu），只做 ONE_SHOT 的 uid0 + enforce=0 + cap16；
   /// 阶段 ksu/verify 标 skipped（未启用），成功的状态是「已越狱（uid0）」。
-  /// env 键占位 `KSU_ENABLE=0`（`k98260EnvKsuEnable`，等 98260 worker 定名后只改那一处）。
+  /// env 键 `KSU_ENABLE=0`（§177 定稿；`k98260EnvKsuEnable`）。
   bool optKsuEnable = true;
 
   /// 98260 路线：「启用 su」开关（= KSU 的 `su_compat` feature；**默认开**）。
@@ -272,7 +267,7 @@ class RootChain extends ChangeNotifier {
   /// su 对「使用 KSU 模块」不是必需的（su 是 KSU 独立的 feature su_compat）。
   /// 关 ⇒ KernelSU 模块照常加载、其余 KSU 初始化照跑，但不启用 sucompat / 不做 su 验证；
   /// 成功状态「已越狱 + KSU 模块已加载（未启用 su）」。
-  /// 下发为 `KSU_FORCE_FEATURES=su_compat:0`（= finit 的 `force_feature=su_compat:0`）；
+  /// 下发为 §177 定稿的 `SU_ENABLE=0`（rk98260：不做 su 验证 + `ksud feature set su_compat 0`）；
   /// 开（默认）时不下发。
   bool optSuEnable = true;
 
@@ -679,7 +674,7 @@ class RootChain extends ChangeNotifier {
   /// - 管理器版本与模板不同 ⇒ 只警告（多数 3.3.x 兼容），但要在日志里看得见。
   /// - `/data/adb/ksu` 不存在 ⇒ 只提示：它要等模块加载后、管理器被打开一次才会被创建。
   /// [requireManager] 64560 路线必须装管理器（su 由它释放）；
-  /// 98260 路线（ksud late-load 自己装 su）只警告、不拦。
+  /// 98260 路线（ksud 子命令自己装 su，§177）只警告、不拦。
   Future<void> _preflight({bool requireManager = true}) async {
     final r = await ShizukuShell.run(
         'echo APP=\$(pm list packages 2>/dev/null | grep -c me.weishu.kernelsu)'
@@ -751,7 +746,7 @@ class RootChain extends ChangeNotifier {
         return;
       }
       _log('[pre] ⚠ 未安装 KernelSU 管理器（me.weishu.kernelsu）v$kKsuManagerVersion：'
-          '98260 链仍可跑（su 由 ksud late-load 释放到 /system/bin/su），'
+          '98260 链仍可跑（su 由 ksud 装到 /system/bin/su），'
           '但越狱后要用面板管理权限请装它并打开一次');
       suggestions
           .add('未安装 KernelSU 管理器：98260 链能拿到 su，但管理器面板需要它（v$kKsuManagerVersion）');
@@ -1056,21 +1051,26 @@ class RootChain extends ChangeNotifier {
             '重启后重跑；看日志 [judge]/[anchor] 行确认是否被外人抢页。');
       } else if (v == C98260Verdict.ksuSlide) {
         suggestions.add('98260：cap16 已到但 KSU 段没跑（ksu_load.log 无 KSU_SLIDE）——'
-            '看 finit.log / 日志是否被截断；确认 /data/local/tmp/magic/syms_61258.txt 在位（226 行）。');
+            '看 finit.log / 日志是否被截断；确认 /data/local/tmp/rk/syms_61258.txt 在位（226 行）。');
       } else if (v == C98260Verdict.ksuPatch) {
-        suggestions.add('98260：ko_patch 失败（KO_PATCH_RC=${rep.ksu.koPatchRc ?? '?'}，'
+        suggestions.add('98260：kopatch 失败（KO_PATCH_RC=${rep.ksu.koPatchRc ?? '?'}，'
             'PATCHED=${rep.ksu.patched ?? '?'} MISSING=${rep.ksu.missing ?? '?'}）——'
-            '看 ksu_load.log 的 ERR= 行；确认 /data/local/tmp/magic/{ko_patch,ksu-template.ko,syms_61258.txt} 就位。');
+            '看 ksu_load.log 的 ERR= 行；确认 /data/local/tmp/rk/{rk98260_kopatch,ksu-template.ko,syms_61258.txt} 就位。');
       } else if (v == C98260Verdict.ksuFinit) {
         final e = rep.ksu.finitErrno;
         suggestions.add('98260：finit_module(KernelSU) 失败（rc=${rep.ksu.finitRc ?? '?'} errno=${e ?? '?'}）——'
-            '${e == 8 ? 'errno=8(ENOEXEC)：vermagic/slide 不对（ko_patch 或 syms 表不匹配）' : e == 17 ? 'errno=17(EEXIST)：已加载，幂等' : '看 ksu_load.log'}。');
+            '${e == 8 ? 'errno=8(ENOEXEC)：vermagic/slide 不对（kopatch 或 syms 表不匹配）' : e == 17 ? 'errno=17(EEXIST)：已加载，幂等' : '看 ksu_load.log'}。');
       } else if (v == C98260Verdict.ksuMods) {
         suggestions.add('98260：KSU_FINIT 返回 ok 但 /proc/modules 里没有 kernelsu（KSU_MODS=0）——'
             '看 ksu_load.log 与 dmesg；重启后重跑。');
+      } else if (v == C98260Verdict.ksuSteps) {
+        suggestions.add('98260：kernelsu 已加载，但 §177 `KSU_MODE=install` 的子命令有失败步'
+            '（KSU_*_RC=${rep.ksu.stepRcs.join(',')}）——看 ksu_load.log 里对应的 KSU_INSTALL_RC / '
+            'KSU_FEATURE_RC / KSU_PFD_RC / KSU_SVC_RC / KSU_BC_RC / KSU_SEPOLICY_RC / '
+            'KSU_RESETPROP_RC / KSU_INITRC_RC；确认 /data/local/tmp/rk/{ksud_kernelsu.manager,libadbroot.so} 在位。');
       } else if (v == C98260Verdict.ksuLate) {
-        suggestions.add('98260：kernelsu 已 Live 但 ksud late-load 失败（KSU_LATE_RC=${rep.ksu.lateRc ?? '?'}）——'
-            '看 ksu_load.log 末尾；确认 /data/local/tmp/magic/ksud_kernelsu.manager 在位。');
+        suggestions.add('98260：kernelsu 已 Live 但 ksud late-load 失败（KSU_MODE=late-load；KSU_LATE_RC=${rep.ksu.lateRc ?? '?'}）——'
+            '看 ksu_load.log 末尾；确认 /data/local/tmp/rk/ksud_kernelsu.manager 在位。');
       } else if (v == C98260Verdict.su) {
         suggestions.add('98260：kernelsu 已 Live，但 su 验证未过——'
             '打开 KernelSU 管理器一次（让 sucompat 释放 su），或重启后重跑；'
@@ -1095,7 +1095,7 @@ class RootChain extends ChangeNotifier {
     if (suggestions.isEmpty) {
       suggestions.add(running
           ? '98260 正在执行（运行期间不要操作手机/不要跑 adb shell，外来分配会抢走目标页）。'
-          : '98260 路线（ONE_SHOT）：点「开始越狱」一发全链：uid0+enforce=0+cap16 → slide/ko_patch'
+          : '98260 路线（ONE_SHOT）：点「开始越狱」一发全链：uid0+enforce=0+cap16 → slide/kopatch'
               ' → finit(KSU) → ksud → su。');
     }
     notifyListeners();
@@ -1459,10 +1459,10 @@ class RootChain extends ChangeNotifier {
     phase = '正在停止…';
     notifyListeners();
     if (route == ChainRoute.c98260) {
-      // 98260：杀 mrc34 / cabB.sh（mrc34 忽略 SIGTERM ⇒ 必须 -9）
-      await ShizukuShell.run('pkill -9 -x mrc34 2>/dev/null');
+      // 98260：杀 rk98260 / rk98260_run.sh（rk98260 忽略 SIGTERM ⇒ 必须 -9）
+      await ShizukuShell.run('pkill -9 -x rk98260 2>/dev/null');
       await ShizukuShell.run('pkill -9 -f "[c]abB.sh" 2>/dev/null');
-      _log('[stop] 已清理 mrc34 / cabB.sh');
+      _log('[stop] 已清理 rk98260 / rk98260_run.sh');
       await restoreOptions();
       notifyListeners();
       return;
@@ -1942,14 +1942,14 @@ class RootChain extends ChangeNotifier {
     }
     _log('[clean] 清理残留：停 root shell / 删原生件与临时文件…');
     if (route == ChainRoute.c98260) {
-      // 98260：杀掉 mrc34 / cabB.sh；删掉部署的二进制与 magic 件（日志保留）
-      await ShizukuShell.run('pkill -9 -x mrc34 2>/dev/null');
-      await ShizukuShell.run('pkill -9 -f "[c]abB.sh" 2>/dev/null');
+      // 98260：杀掉 rk98260 / rk98260_run.sh；删掉部署的二进制与 KSU 件（日志保留）
+      await ShizukuShell.run('pkill -9 -x rk98260 2>/dev/null');
+      await ShizukuShell.run('pkill -9 -f "[r]k98260_run.sh" 2>/dev/null');
       final r = await ShizukuShell.run(
-          'rm -f $k98260Mrc34 $k98260CabB $k98260Tiny $k98260FinitKo '
-          '$k98260KsuReadyKo $k98260KoPatch $k98260KsuTemplate $k98260Syms $k98260Ksud '
+          'rm -f $k98260Bin $k98260RunSh $k98260KoPatch $k98260Tiny $k98260FinitKo '
+          '$k98260KsuReadyKo $k98260KsuTemplate $k98260Syms $k98260Ksud $k98260LibAdbRoot '
           '2>/dev/null; '
-          'ls $workDir $k98260MagicDir 2>/dev/null | tr "\n" " "; echo; echo CLEAN_OK');
+          'ls $workDir 2>/dev/null | tr "\n" " "; echo; echo CLEAN_OK');
       _log('[clean] 剩余：${r.out.split('\n').first}');
       return;
     }
@@ -1994,7 +1994,7 @@ class RootChain extends ChangeNotifier {
     // 温度直读（一次性刷新时也要有值，不能等 2s 定时器）
     final dip = readTempMc();
     if (dip > 0) health['T'] = '$dip';
-    // 资产在位探测：64560 = 4 件；98260 = 8 件（含 magic/ 下的 KSU 件）
+    // 资产在位探测：64560 = 4 件；98260 = 9 件（§177：全部在 /data/local/tmp/rk/）
     final assetFiles = route == ChainRoute.c98260
         ? k98260Assets.map((a) => a.path).join(' ')
         : '$workDir/x645 $workDir/pc $workDir/ksupatch $workDir/ml2';
@@ -2980,9 +2980,9 @@ class RootChain extends ChangeNotifier {
   // ---------------------------------------------------------------- 98260 路线（CVE-2026-98260，ONE_SHOT）
   //
   // 与 64560 的 8 阶段链是**两条独立路线**（选项里的「路线」可切换，默认 64560）。
-  // 98260 的整链都在一次 mrc34 运行里完成（一发全链）：
-  //   一次 UAF → uid0 + enforce=0 + cap_effective bit16(cap16) → 当场算 slide → ko_patch
-  //   → finit(module.ko) → finit(ksu_ready.ko) → ksud late-load → su = u:r:ksu:s0
+  // 98260 的整链都在一次 rk98260 运行里完成（一发全链）：
+  //   一次 UAF → uid0 + enforce=0 + cap_effective bit16(cap16) → 当场算 slide → kopatch
+  //   → finit(module.ko) → finit(ksu_ready.ko) → ksud 子命令（KSU_MODE=install）→ su = u:r:ksu:s0
   // 详见 docs/06-cve-2026-98260-route.md 与 §176。
 
   /// 98260 路线主流程：env → uaf/cap16/ksu → verify
@@ -3041,11 +3041,11 @@ class RootChain extends ChangeNotifier {
     final ksuLoaded = lines.length > 3 ? (int.tryParse(lines[3]) ?? 0) : 0;
     _log('[98260] 内核=$unameR · SELinux=$enf · load=$load · kernelsu=$ksuLoaded');
 
-    // 兼容性：mrc34（mr_clone.p5h）+ syms_61258.txt 是按 6.12.58 这个内核镜像编的
+    // 兼容性：rk98260（rk98260）+ syms_61258.txt 是按 6.12.58 这个内核镜像编的
     if (lookupKernel(unameR) == null) {
       _stage(StageId.env, StageStatus.failed, detail: '不支持的内核 $unameR');
       lastError = '98260 路线只验证过 6.12.58-android16-6-g3a7ac1674240-abogki541502914 '
-          '这个内核镜像（mrc34 / syms_61258 是按它编的）；本机 uname -r=$unameR 不在已验证清单里';
+          '这个内核镜像（rk98260 / syms_61258 是按它编的）；本机 uname -r=$unameR 不在已验证清单里';
       _log('[98260] ✗ 不支持的内核：$unameR ⇒ 停止');
       _advice();
       _stop = true;
@@ -3071,15 +3071,14 @@ class RootChain extends ChangeNotifier {
     _advice();
   }
 
-  /// 部署 98260 的 8 个资产（已在位且大小一致就跳过写入）
+  /// 部署 98260 的 9 个资产（§177：全部在 /data/local/tmp/rk/；已在位且大小一致就跳过写入）
   Future<bool> _deploy98260Assets() async {
     final r = await ShizukuShell.run(
-        'mkdir -p $workDir $k98260MagicDir 2>/dev/null; '
-        'chmod 755 $workDir 2>/dev/null; chmod 755 $k98260MagicDir 2>/dev/null; '
+        'mkdir -p $workDir 2>/dev/null; chmod 755 $workDir 2>/dev/null; '
         'echo MKDIR_OK');
     if (!r.out.contains('MKDIR_OK')) {
       _stage(StageId.env, StageStatus.failed, detail: '目录不可写');
-      lastError = '98260 资产目录不可写：$workDir / $k98260MagicDir';
+      lastError = '98260 资产目录不可写：$workDir';
       return false;
     }
     // 现有文件大小（一次 shell；用来跳过重复写入，免得每次 7MB）
@@ -3133,10 +3132,7 @@ class RootChain extends ChangeNotifier {
     return true;
   }
 
-  /// 「启用 su」关 ⇒ `su_compat:0`（= finit 的 `force_feature=su_compat:0`）；开 ⇒ 空串（不下发）
-  String _ksuForceFeaturesValue() => optSuEnable ? '' : kSuCompatForceOff;
-
-  /// 98260 的触发 + KSU + 验证（一次 mrc34 运行里全部完成）
+  /// 98260 的触发 + KSU + 验证（一次 rk98260 运行里全部完成）
   Future<void> _run98260Chain() async {
     // 若 uaf/cap16/ksu 已被「KernelSU 已加载」跳过（本 boot 已跑过），只做 su 验证
     if (_byId[StageId.uaf]?.status == StageStatus.skipped) {
@@ -3144,11 +3140,10 @@ class RootChain extends ChangeNotifier {
       await _run98260Verify();
       return;
     }
-    // 参数：ksuEnabled（默认开；关 ⇒ KSU_ENABLE=0 跳过整个 KSU 段）
-    //       ksuForceFeatures（启用 su 关 ⇒ su_compat:0；开 ⇒ 空串不下发）
+    // 参数（§177 env 定稿）：ksuEnabled（默认开；关 ⇒ KSU_ENABLE=0 跳过整个 KSU 段）
+    //                      suEnabled（默认开；关 ⇒ SU_ENABLE=0：不做 su 验证 + ksud feature set su_compat 0）
     final p = Chain98260Params(
-        ksuEnabled: optKsuEnable,
-        ksuForceFeatures: _ksuForceFeaturesValue());
+        ksuEnabled: optKsuEnable, suEnabled: optSuEnable);
     final tag = new98260Tag();
     tag98260 = tag;
     report98260 = null;
@@ -3156,12 +3151,11 @@ class RootChain extends ChangeNotifier {
     final cabPath = chain98260CabLog(tag);
 
     _stage(StageId.uaf, StageStatus.running,
-        detail: '启动 mrc34（最多 ${p.attempts} 发 / ${p.mrTimeoutSec}s，ONE_SHOT）…');
+        detail: '启动 rk98260（最多 ${p.attempts} 发 / ${p.mrTimeoutSec}s，ONE_SHOT）…');
     phase = '98260 触发 UAF（ONE_SHOT）';
     _log('[98260] 启动：TAG=$tag ATTEMPTS=${p.attempts} MR_TIMEOUT=${p.mrTimeoutSec} '
         'ONE_SHOT=1 CHAIN_CAP=0 STOP_ON_KSU=1 PURITY_MIN=0 FINIT_KO=$k98260FinitKo '
-        'KSU_ENABLE=${p.ksuEnabled ? 1 : 0} '
-        'KSU_FORCE_FEATURES=${p.ksuForceFeatures.isEmpty ? '-' : p.ksuForceFeatures}');
+        'KSU_ENABLE=${p.ksuEnabled ? 1 : 0} SU_ENABLE=${p.suEnabled ? 1 : 0}');
 
     // 运行前一次性：点屏 / 保持常亮 / 压暗屏幕。
     // ★ 运行期间**不再** spawn 任何 shell（§176：外部进程分配会抢走刚 free 的目标页）。
@@ -3191,8 +3185,8 @@ class RootChain extends ChangeNotifier {
     poll.cancel();
     final el = DateTime.now().difference(t0).inSeconds;
     if (r.code == -9) {
-      _log('[98260] 启动命令超时（rc=-9）⇒ 杀残留 mrc34');
-      await ShizukuShell.run('pkill -9 -x mrc34 2>/dev/null');
+      _log('[98260] 启动命令超时（rc=-9）⇒ 杀残留 rk98260');
+      await ShizukuShell.run('pkill -9 -x rk98260 2>/dev/null');
     }
     if (r.all.trim().isNotEmpty) {
       _log('[98260] shell rc=${r.code}（${el}s）：${r.all.trim()}');
@@ -3222,7 +3216,7 @@ class RootChain extends ChangeNotifier {
         '（命中 ${rep.hitCount} · cap16 ${rep.cap16Count}）';
     final sig = 'n=${rep.attempts.length} hit=${rep.hitCount} cap16=${rep.cap16Count} '
         'slide=${rep.ksu.slide.isEmpty ? '-' : rep.ksu.slide} finit=${rep.ksu.finitOk} '
-        'mods=${rep.ksu.mods} late=${rep.ksu.lateRc} su=${rep.ksu.suOk}';
+        'mods=${rep.ksu.mods} tail=${rep.ksu.tailOk} su=${rep.ksu.suOk}';
     if (sig != _liveSig98260) {
       _liveSig98260 = sig;
       _log('[98260] 进度：$sig');
@@ -3262,16 +3256,16 @@ class RootChain extends ChangeNotifier {
     final suOn = optSuEnable;
     if (!ksuOn) {
       if (rep.ksu.loaded) {
-        // 开关关了但 mrc34 还是加载了（例如旧二进制不认 env）→ 照实记 ok
+        // 开关关了但 rk98260 还是加载了（例如旧二进制不认 env）→ 照实记 ok
         _stage(StageId.ksu, StageStatus.ok,
-            detail: '（「加载 KernelSU 模块」已关，但 mrc34 仍加载了）'
+            detail: '（「加载 KernelSU 模块」已关，但 rk98260 仍加载了）'
                 'slide=${rep.ksu.slide} · kernelsu Live');
       } else {
         _stage(StageId.ksu, StageStatus.skipped,
             detail: '未启用（已关「加载 KernelSU 模块」）');
       }
     } else if (rep.cap16Count > 0) {
-      if (rep.ksu.loaded && rep.ksu.finitLoaded && rep.ksu.lateRc == 0) {
+      if (rep.ksu.loaded && rep.ksu.finitLoaded && rep.ksu.tailOk) {
         _stage(StageId.ksu, StageStatus.ok,
             detail: 'slide=${rep.ksu.slide} · PATCHED=${rep.ksu.patched} '
                 'MISSING=${rep.ksu.missing} · kernelsu Live');
@@ -3341,7 +3335,7 @@ class RootChain extends ChangeNotifier {
       await cleanupAfterSuccess();
     } else {
       if (rep.cap16Count > 0) {
-        // mrc34 的 su 自检可能没跑到/时序不对：自己再试一次（此时已无竞态窗口）
+        // rk98260 的 su 自检可能没跑到/时序不对：自己再试一次（此时已无竞态窗口）
         await _run98260Verify();
         if (!success) {
           _stage(StageId.verify, StageStatus.failed,
@@ -3402,7 +3396,7 @@ class RootChain extends ChangeNotifier {
 
   /// 98260 失败原因（一句人话；用于阶段 detail 与 lastError）
   String _failDetail98260(C98260Report rep) {
-    if (rep.attempts.isEmpty) return '没有 attempt 记录（mrc34 未启动？）';
+    if (rep.attempts.isEmpty) return '没有 attempt 记录（rk98260 未启动？）';
     final tr = rep.finished ? '' : '（日志不完整：可能被停止 / 设备重启 / 通道断开）';
     if (rep.hitCount == 0) {
       return '全部 ${rep.attempts.length} 发未命中（page_freed=0）$tr';
@@ -3430,7 +3424,7 @@ class RootChain extends ChangeNotifier {
     if (!k.hasAny) return 'ksu_load.log 为空（KSU 块未执行）';
     if (k.slide.isEmpty) return 'KSU_SLIDE 缺失（ksu_load.log 没有 slide）';
     if (k.koPatchRc != 0 || k.patched == null) {
-      return 'ko_patch 失败（KO_PATCH_RC=${k.koPatchRc ?? '?'}，PATCHED=${k.patched ?? '?'} '
+      return 'kopatch 失败（KO_PATCH_RC=${k.koPatchRc ?? '?'}，PATCHED=${k.patched ?? '?'} '
           'MISSING=${k.missing ?? '?'}）';
     }
     if (!k.finitLoaded) {
@@ -3441,8 +3435,15 @@ class RootChain extends ChangeNotifier {
     if (!k.loaded) {
       return 'KSU_MODS=${k.mods ?? '?'}：finit 返回 ok 但 /proc/modules 里没有 kernelsu';
     }
-    if (k.lateRc != 0) {
-      return 'ksud late-load 失败（KSU_LATE_RC=${k.lateRc ?? '?'}）';
+    if (!k.tailOk) {
+      if (k.stepRcs.isNotEmpty) {
+        return 'KSU 子命令有失败步（KSU_*_RC=${k.stepRcs.join(',')}；'
+            'KSU_MODE=${k.mode.isEmpty ? 'install' : k.mode}）';
+      }
+      return 'ksud 子命令/ late-load 收尾失败（KSU_LATE_RC=${k.lateRc ?? '?'}）';
+    }
+    if (!k.suWasEnabled) {
+      return '已关闭「启用 su」（SU_ENABLE=0，未做 su 验证）';
     }
     return 'su 未通过（SU_ID_RC=${k.suIdRc ?? '?'}，SU_CTX_RC=${k.suCtxRc ?? '?'}）';
   }

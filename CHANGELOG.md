@@ -2,34 +2,52 @@
 
 ## 未发布 — 2026-12-25 — CVE-2026-98260 独立路线（ONE_SHOT 一发全链，可在选项切换）
 
+- **§177：98260 线改名 + 全自研 + KSU 用户态收尾开关（2026-12-25 晚）**：
+  · 改名：`mr_clone.p5h`→`rk98260`（md5 `5d045302…`）、`cabB`→`rk98260_run.sh`、`ko_patch`→`rk98260_kopatch`
+    （自研，md5 `52131c16…`，`throne_patch` 砍掉）；设备资产全部收在 `/data/local/tmp/rk/`（不再用 `magic/`）；
+    日志改名 `rk98260_<TAG>.log` / `_h.log` / `.done`；`third_party/magicroot` 与 AGPL 声明删除。
+  · KSU 段：`KSU_MODE=install`（默认）→ 固定全套 ksud 子命令（install → feature load → post-fs-data → services →
+    boot-completed → sepolicy apply → resetprop → initrc refresh → su），**不做 am force-stop/am start 管理器 ⇒ 不自动跳 KSU**；
+    `KSU_MODE=late-load` 回旧行为（A/B）。env：`KSU_ENABLE=0` 跳过整段；`SU_ENABLE=0` 不做 su 验证 + `ksud feature set su_compat 0`；
+    `KSU_FORCE_FEATURES="su_compat:1,adb_root:1"` 拼进 finit params 的 `force_feature=`（默认空）。
+  · App 侧：两枚开关 env 定为 `KSU_ENABLE=0` / `SU_ENABLE=0`（默认都不下发）；解析器按新 `ksu_load.log` 格式更新
+    （`KSU_MODE`/步 RC/`SU_ENABLE=0`），新增失败归因 `ksu-steps`；旧格式日志仍兼容。
+  · 真机 P382–P385 验证（§177 文档）：默认全步骤 RC=0、su `u:r:ksu:s0`、**前台仍是 rootkit app 不跳 KSU**；
+    `SU_ENABLE=0` 正常、`KSU_ENABLE=0` 整段没跑、`KSU_FORCE_FEATURES=su_compat:0` 无 /system/bin/su。
 - **新增「98260 路线」（独立路线，不替换 64560 链）**：`选项 → 路线` 切 `64560`（默认）/ `98260`。
   98260 在**一次 UAF** 里同时拿到 uid0 + enforce=0 + cap_effective bit16（ONE_SHOT），随后当场算 slide →
-  ko_patch → finit(module.ko) → finit(ksu_ready.ko) → ksud late-load → `su = u:r:ksu:s0`。
+  `rk98260_kopatch` 给 KSU 模板打补丁 → finit(module.ko) → finit(ksu_ready.ko) → **ksud 子命令全套**
+  （§177 默认 `KSU_MODE=install`：install/feature/post-fs-data/services/boot-completed/sepolicy/resetprop/initrc/su；
+  不调 late-load ⇒ 不重启管理器 ⇒ 不自动跳 KSU）→ `su = u:r:ksu:s0`。
   阶段：`env → ①触发 UAF·抢页 → ②uid0+enforce=0+cap16 → ③slide/ko_patch/KSU/ksud → ④su 验证`；
   64560 的 8 阶段链保持原样、可随时切回（默认就是 64560）。详见 [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md)。
-  - 设备侧命令与 host 端 §176 验证过的 `s174_chain_wsl.sh` 逐字等价（s174 BASE + `ONE_SHOT=1 CHAIN_CAP=0`
+  - 设备侧命令与 host 端验证过的 shot 脚本逐字等价（§177 `rk98260_shot_wsl.sh` / 之前 `s174_chain_wsl.sh` 的 BASE + `ONE_SHOT=1 CHAIN_CAP=0`
     `ATTEMPTS=30 MR_TIMEOUT=1800 STOP_ON_KSU=1 TRIPLE_COUNT=1 HALF_FALLBACK_AH=1 SLAB_MIN_MINE=28`
     `FINIT_KO=/data/local/tmp/rk/module.ko PURITY_MIN=0`）。
-  - **开跑前 `rm -f ksu_load.log finit.log ksu_ready.ko`**：mrc34 用 `O_APPEND` 打开前两个 log，
+  - **开跑前 `rm -f ksu_load.log finit.log ksu_ready.ko`**：rk98260 用 `O_APPEND` 打开前两个 log，
     不清会把上一次的 `KSU_FINIT ok=1` / `SU_ID_RC=0` 混进本次解析（假成功）。
   - **运行期不 spawn 任何 shell**（§176：命中后被外来进程的 `mm_page_alloc` 抢走目标页 8/8 ⇒ cap16=0）：
-    98260 路线把 20s 心跳（点屏/健康探针）改成只刷 UI；进度用 `dart:io` 直读 `cab_<TAG>.log` 做增量 tail
+    98260 路线把 20s 心跳（点屏/健康探针）改成只刷 UI；进度用 `dart:io` 直读 `rk98260_<TAG>.log` 做增量 tail
     （`_C98260LiveReader`，读不到 EACCES 就等结束再解析）；结束后才 shell `cat` 三份日志。
-  - 资产（8 件）：`mrc34`（`mr_clone.p5h` md5 `ea6e1d79…`）、`cabB.sh`（`cabB_lf2.sh` `baa7b1c7…`）、`tiny`、
-    `module.ko`（FINIT_KO）、`magic/ksu-template.ko`（**复用** `assets/ksu_template.ko.gz`）、`magic/ko_patch`、
-    `magic/syms_61258.txt`、`magic/ksud_kernelsu.manager`；部署时大小一致就跳过写入。
+  - 资产（9 件，§177 全部落 `/data/local/tmp/rk/`）：`rk98260`（md5 `5d045302…`）、`rk98260_run.sh`、
+    `rk98260_kopatch`（自研 kopatch，md5 `52131c16…`）、`tiny`、`module.ko`（FINIT_KO）、
+    `ksu-template.ko`（**复用** `assets/ksu_template.ko.gz`）、`syms_61258.txt`、`ksud_kernelsu.manager`、
+    `libadbroot.so`；部署时大小一致就跳过写入。
   - 日志解析器 `lib/chain98260_log.dart`（纯 Dart）：attempt 级（`page_freed`/order/rearm/half/foreign
     `[judge] got 来自`/`enforce after reap`/`cap16`/`SELF FOUR ZERO`/达成|未成）+ KSU 级（`KSU_SLIDE` →
-    `PATCHED/MISSING/REPAIRED` → `KO_PATCH_RC` → `KSU_FINIT` → `KSU_MODS` → `KSU_LATE_RC` → `kernelsu … Live` →
-    su id/`SU_ID_RC`/`SU_CTX_RC`）+ `finit.log`；失败归因 12 类（miss/foreign/half/cap16/enforce/
-    ksu-slide/ksu-patch/ksu-finit/ksu-mods/ksu-late/su/running）并各自给可操作建议；`errno=17 EEXIST` 当幂等成功。
+    `PATCHED/MISSING/REPAIRED` → `KO_PATCH_RC` → `KSU_FINIT`（含 `params=[…]`）→ `KSU_MODS` →
+    `KSU_MODE=install|late-load` / `SU_ENABLE=0|1` / `KSU_STEPS=…` → 子命令逐步 `KSU_*_RC`（install/feature/pfd/svc/bc/
+    sepolicy/resetprop/initrc）或 `KSU_LATE_RC` → `kernelsu … Live` → su id/`SU_ID_RC`/`SU_CTX_RC`
+    （`SU_ENABLE=0` 时是 `KSU_SUCOMPAT_SET0_RC` + `SU_ENABLE=0`，不做 su 验证））+ `finit.log`；
+    失败归因 13 类（miss/foreign/half/cap16/enforce/ksu-slide/ksu-patch/ksu-finit/ksu-mods/ksu-steps/ksu-late/su/running）
+    并各自给可操作建议；`errno=17 EEXIST` 当幂等成功；旧格式（无 KSU_MODE/steps）日志仍按 `KSU_LATE_RC` 兼容。
   - env 阶段前置检查：不支持的内核（`lookupKernel` 不命中）直接拦；Permissive 残留 / load>25 / 已有 kernelsu 打警告。
   - 选项里 98260 下隐藏 64560 专属的「参数集（PRE_PIPES）」并改显示固定参数说明；状态条最前面新增
     `CVE-2026-64560` / `CVE-2026-98260` 胶囊（**状态监控里直接显示当前用的 CVE 号**；`ChainRoute.cve`）、
-    `load` 胶囊；资产计数按路线 `n/8`；选项→路线的说明也带 CVE 编号。
-- **第三方许可**：`assets/98260/ko_patch.gz` 来自 MagicRoot 的 `ko_patch.c`+`throne_patch.c`（AGPL-3.0）——
-  源码置 `third_party/magicroot/source/`，APK 内随包 `assets/third_party/magicroot/{COPYING,NOTICE}`；
-  `ksud_kernelsu.manager` 归 KernelSU（GPL-2.0，复用 `third_party/kernelsu/` 的声明）。
+    `load` 胶囊；资产计数按路线 `n/9`；选项→路线的说明也带 CVE 编号。
+- **第三方许可（§177 起）**：98260 线改为**全自研**（`rk98260` / `rk98260_kopatch`），**不再依赖 MagicRoot** ——
+  `third_party/magicroot/` 与 `assets/third_party/magicroot/`（AGPL 声明）已删；
+  `ksud_kernelsu.manager` + `libadbroot.so` 归 KernelSU（GPL-2.0，复用 `third_party/kernelsu/` 的声明）。
 - **新增离线单测**：`test/chain98260_env_test.dart`（env 无重复键 / §176 参数钉死 / 启动命令 / 资产真实存在且 pubspec 已声明）、
   `test/chain98260_log_test.dart`（P373 成功全字段 + P375 foreign+half + P363 cap16 + KSU 7 种失败 + 增量/截断）、
   `test/chain_route_test.dart`（64560↔98260 切换/标题/阶段数、失败建议文案、CVE 标签、KSU 两枚开关）；
@@ -37,20 +55,21 @@
 - **状态监控显示当前路线的 CVE 号（真机确认）**：状态条最前面的胶囊 `CVE-2026-64560` / `CVE-2026-98260`
   （只显示 CVE 号——`CVE-2026-98260` 本身就说明了路线，去掉了多余的「路线 98260 ·」前缀；`ChainRoute.cve`）；
   选项→路线说明同样带 CVE 号。真机 UI dump：`CVE-2026-98260`（切 64560 后 `CVE-2026-64560`）。
-- **「自动跳转 KernelSU」根因调查（结论：ksud late-load 干的；未改行为，等主人拍板）**：KernelSU v3.3.1
+- **「自动跳转 KernelSU」根因调查（§177 已按主人定稿解决：默认 `KSU_MODE=install` 走子命令全套，不重启管理器）**：KernelSU v3.3.1
   `userspace/ksud/src/late_load.rs:135-147` 第 14 步固定 `am force-stop <package_name>` +
   `am start -n <package_name>/me.weishu.kernelsu.ui.MainActivity`（重启管理器拿新 ksu fd）；我们传的
   `--package-name me.weishu.kernelsu` 就是它；`--package-name` 有默认值（`KSU_PACKAGE_NAME`）不传也会跳；
   64560 不跳是因为它走 `ksupatch+ml2+libksud.so install`、不调 ksud late-load。A/B/C/D 方案与证据见
   [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md) §9。
-- **设置页只加工两枚 KSU 开关（主人定稿；env 全是占位名，等 98260 worker 定稿对齐）**：
-  · **「加载 KernelSU」总开关**（默认开；`optKsuEnable`，占位 env `KSU_ENABLE=0`）：关 ⇒ 跳过整个 KSU 段，只做 ONE_SHOT 的
+- **设置页只加工两枚 KSU 开关（主人定稿；§177 env 已定稿 `KSU_ENABLE` / `SU_ENABLE`）**：
+  · **「加载 KernelSU」总开关**（默认开；`optKsuEnable`，env `KSU_ENABLE=0`）：关 ⇒ 跳过整个 KSU 段，只做 ONE_SHOT 的
     uid0+enforce=0+cap16（`ksu`/`verify` 阶段标 **skipped 未启用**；成功状态 **「已越狱（uid0）」**，不是 su 可用）。
-  · **「启用 su（su_compat）」开关**（默认开；`optSuEnable`，占位 env `KSU_FORCE_FEATURES=su_compat:0`= finit 的
-    `force_feature=su_compat:0`）：关 ⇒ KernelSU 模块照常加载、其余 KSU 初始化照跑，但不启用 sucompat / 不做 su 验证
+  · **「启用 su（su_compat）」开关**（默认开；`optSuEnable`，§177 定稿 env `SU_ENABLE=0`）：关 ⇒ rk98260 不做 su 验证
+    并 `ksud feature set su_compat 0`；KernelSU 模块照常加载、其余 KSU 初始化照跑
     （成功状态 **「已越狱 + KSU 模块已加载（未启用 su）」**）。
-  · 其它子命令 / feature **不单独做开关**（一套全跑，等价 late-load 全套，只是不从 ksud 走最后的 `am start` 管理器 ⇒ 不自动跳 KSU）；
-    「KSU 初始化步骤（自定义）」9 项组、其它 feature 开关、KSU 子命令开关**均不做**。详见 docs/06 §9.3。
+  · 其它子命令 / feature **不单独做开关**（§177：固定全套子命令，等价 late-load 全套但不从 ksud 走最后的 `am start`
+    管理器 ⇒ 不自动跳 KSU）；「KSU 初始化步骤（自定义）」9 项组、其它 feature 开关、KSU 子命令开关**均不做**。
+    `KSU_MODE=install`（默认）/ `KSU_FORCE_FEATURES`（默认空）本 App 不设，用默认。详见 docs/06 §9.3。
 - 真机补充：不同 boot（`685e347e` / `10cc0806`）98260 各一发成功（2/2）；安装 APK 时 Honor 会弹
   **指纹验证**（不按/超时 = `User rejected permissions`）；`pm install` 在刚 push 完又 panic 重启后可能报
   `Failed to parse APK`（设备上文件 md5 不符）→ 重 push 并校 md5 即可。

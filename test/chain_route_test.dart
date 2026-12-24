@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rootkit/chain.dart';
+import 'package:rootkit/chain98260_env.dart';
 import 'package:rootkit/chain98260_log.dart';
 
 /// 路线切换（64560 默认 ↔ 98260 独立路线）的离线测试：
@@ -40,9 +41,9 @@ void main() {
     expect(c.stages[0].title, contains('98260'));
     expect(c.stages[1].title, contains('UAF'));
     expect(c.stages[2].title, contains('cap16'));
-    expect(c.stages[3].title, contains('ko_patch'));
+    expect(c.stages[3].title, contains('kopatch'));
     expect(c.stages[4].title, contains('su'));
-    expect(c.assetTotal, 8);
+    expect(c.assetTotal, 9); // §177：9 件（rk98260/rk98260_run.sh/kopatch/tiny/module.ko/ksu-template/syms/ksud/libadbroot）
     // 64560 专属阶段不在 98260 列表里
     expect(c.stages.any((s) => s.id == StageId.permissive), isFalse);
     expect(c.stages.any((s) => s.id == StageId.probe), isFalse);
@@ -151,7 +152,8 @@ SU_CTX_RC=0
     final c = RootChain();
     expect(c.optKsuEnable, isTrue);
     expect(c.optSuEnable, isTrue);
-    expect(kSuCompatForceOff, 'su_compat:0');
+    expect(k98260EnvKsuEnable, 'KSU_ENABLE');
+    expect(k98260EnvSuEnable, 'SU_ENABLE');
     await c.setOptions(ksuEnable: false);
     expect(c.optKsuEnable, isFalse);
     await c.setOptions(ksuEnable: true, suEnable: false);

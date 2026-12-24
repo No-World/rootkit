@@ -126,8 +126,31 @@ class C98260Ksu {
   /// `KSU_MODS=…`（/proc/modules 里有没有 `kernelsu`）
   int? mods;
 
-  /// `KSU_LATE_RC=…`（ksud late-load 退出码）
+  /// `KSU_LATE_RC=…`（ksud late-load 退出码；仅 `KSU_MODE=late-load` 时会有）
   int? lateRc;
+
+  /// §177 `KSU_MODE=install|late-load` / `SU_ENABLE=0|1` / `KSU_STEPS=…` 头部行
+  String mode = '';
+  int? suEnable;
+  String steps = '';
+
+  /// §177 `KSU_MODE=install`（默认）的固定子命令逐步退出码（`KSU_*_RC`）：
+  /// install / feature / post-fs-data / services / boot-completed / sepolicy / resetprop / initrc
+  int? installRc;
+  int? featureRc;
+  int? pfdRc;
+  int? svcRc;
+  int? bcRc;
+  final List<int> sepolicyRcs = [];
+  int? resetpropRc;
+  int? initrcRc;
+  int? suCompatSet0Rc;
+
+  /// `Feature 'su_compat' set to 0`（SU_ENABLE=0 ⇒ ksud feature set su_compat 0）
+  bool suCompatDisabled = false;
+
+  /// 末尾的 `SU_ENABLE=0` 行
+  bool suEnableOffLine = false;
 
   /// `kernelsu 221184 0 - Live …` 行
   bool kernelsuLive = false;
@@ -139,7 +162,7 @@ class C98260Ksu {
   int? suIdRc;
   int? suCtxRc;
 
-  /// ko_patch / finit / ksud 打出的 ERR 行（如 `ERR=vermagic`、`ERR=track_throne:…`）
+  /// kopatch / finit / ksud 打出的 ERR 行（如 `ERR=vermagic`、`ERR=track_throne:…`）
   final List<String> errors = [];
 
   bool get hasAny =>
@@ -148,6 +171,16 @@ class C98260Ksu {
       finitOk != null ||
       mods != null ||
       lateRc != null ||
+      mode.isNotEmpty ||
+      installRc != null ||
+      featureRc != null ||
+      pfdRc != null ||
+      svcRc != null ||
+      bcRc != null ||
+      sepolicyRcs.isNotEmpty ||
+      resetpropRc != null ||
+      initrcRc != null ||
+      suCompatSet0Rc != null ||
       suIdRc != null ||
       suCtxRc != null ||
       errors.isNotEmpty;
@@ -158,6 +191,34 @@ class C98260Ksu {
 
   /// `kernelsu` 确实在 `/proc/modules`
   bool get loaded => mods == 1 || kernelsuLive;
+
+  /// §177：`KSU_MODE=late-load`（回旧行为：ksud late-load，会重启管理器）
+  bool get isLateLoadMode => mode == 'late-load';
+
+  /// §177：`KSU_MODE=install` 的逐步 RC（非空项；旧格式/无子命令时为 []）
+  List<int> get stepRcs => [
+        if (installRc != null) installRc!,
+        if (featureRc != null) featureRc!,
+        if (pfdRc != null) pfdRc!,
+        if (svcRc != null) svcRc!,
+        if (bcRc != null) bcRc!,
+        ...sepolicyRcs,
+        if (resetpropRc != null) resetpropRc!,
+        if (initrcRc != null) initrcRc!,
+      ];
+
+  /// §177 子命令全部 RC=0（无子命令 RC 的旧格式日志 ⇒ true，不拿它判）
+  bool get stepsOk => stepRcs.isEmpty || stepRcs.every((r) => r == 0);
+
+  /// KSU 用户态收尾是否成功：§177 install ⇒ 子命令 RC 全 0；late-load/旧格式 ⇒ `KSU_LATE_RC==0`
+  bool get tailOk {
+    if (stepRcs.isNotEmpty) return stepsOk;
+    if (lateRc != null) return lateRc == 0;
+    return true;
+  }
+
+  /// 日志里「启用 su」是否开着（头部 `SU_ENABLE=1` / 无该行 ⇒ 默认开；SU_ENABLE=0 ⇒ 关）
+  bool get suWasEnabled => suEnable != 0 && !suEnableOffLine;
 
   /// `su` 闭环判据：`su -c id` 输出里 `uid=0(root)` / `u:r:ksu:s0`，且 `SU_ID_RC=0`（若已打印）。
   /// （若日志被截断、`SU_ID_RC` 还没打印，只要 uid0 + ksu 上下文都在也算过）
@@ -234,7 +295,8 @@ class C98260Report {
   bool get halfOnly => hitCount > 0 && hits.every((a) => a.halfFallback);
 
   /// 整链成功（判据见库文档）
-  bool get success => ksu.suOk && ksu.loaded;
+  /// 整链成功：su 闭环 + kernelsu 已加载 + KSU 用户态收尾成功（§177 install 子命令 RC 全 0 / late-load RC=0）
+  bool get success => ksu.suOk && ksu.loaded && ksu.tailOk;
 
   /// 失败/进行中的归因码（见 [C98260Verdict]）
   String get verdictCode {
@@ -255,8 +317,12 @@ class C98260Report {
     }
     if (!ksu.finitLoaded) return C98260Verdict.ksuFinit;
     if (!ksu.loaded) return C98260Verdict.ksuMods;
-    if (ksu.lateRc != 0) return C98260Verdict.ksuLate;
-    if (!ksu.suOk) return C98260Verdict.su;
+    if (!ksu.tailOk) {
+      return ksu.stepRcs.isNotEmpty
+          ? C98260Verdict.ksuSteps
+          : C98260Verdict.ksuLate;
+    }
+    if (ksu.suWasEnabled && !ksu.suOk) return C98260Verdict.su;
     return C98260Verdict.unknown;
   }
 
@@ -305,6 +371,9 @@ class C98260Verdict {
   static const ksuFinit = 'ksu-finit';
   static const ksuMods = 'ksu-mods';
   static const ksuLate = 'ksu-late';
+
+  /// §177 `KSU_MODE=install` 有子命令 RC != 0
+  static const ksuSteps = 'ksu-steps';
   static const su = 'su';
 }
 
@@ -527,6 +596,17 @@ final _reSuIdRc = RegExp(r'^SU_ID_RC=(-?\d+)');
 final _reSuCtxRc = RegExp(r'^SU_CTX_RC=(-?\d+)');
 final _reTrackThrone = RegExp(r'^TRACK_THRONE=(\S+)');
 final _reKernelsuLive = RegExp(r'^kernelsu \d+ \d+ - Live');
+final _reKsuMode = RegExp(r'^KSU_MODE=(\S+) SU_ENABLE=(\d) KSU_STEPS=(.*)$');
+final _reKsuInstallRc = RegExp(r'^KSU_INSTALL_RC=(-?\d+)');
+final _reKsuFeatureRc = RegExp(r'^KSU_FEATURE_RC=(-?\d+)');
+final _reKsuPfdRc = RegExp(r'^KSU_PFD_RC=(-?\d+)');
+final _reKsuSvcRc = RegExp(r'^KSU_SVC_RC=(-?\d+)');
+final _reKsuBcRc = RegExp(r'^KSU_BC_RC=(-?\d+)');
+final _reKsuSepolicyRc = RegExp(r'^KSU_SEPOLICY_RC=(-?\d+)');
+final _reKsuResetpropRc = RegExp(r'^KSU_RESETPROP_RC=(-?\d+)');
+final _reKsuInitrcRc = RegExp(r'^KSU_INITRC_RC=(-?\d+)');
+final _reKsuSuCompatSet0Rc = RegExp(r'^KSU_SUCOMPAT_SET0_RC=(-?\d+)');
+final _reSuEnableOff = RegExp(r'^SU_ENABLE=0\s*$');
 
 void _parseKsu(String text, C98260Ksu k) {
   if (text.isEmpty) return;
@@ -573,6 +653,66 @@ void _parseKsu(String text, C98260Ksu k) {
     final lateM = _reLateRc.firstMatch(line);
     if (lateM != null) {
       k.lateRc = int.parse(lateM.group(1)!);
+      continue;
+    }
+    final modeM = _reKsuMode.firstMatch(line);
+    if (modeM != null) {
+      k.mode = modeM.group(1)!;
+      k.suEnable = int.parse(modeM.group(2)!);
+      k.steps = modeM.group(3)!.trim();
+      continue;
+    }
+    final irM = _reKsuInstallRc.firstMatch(line);
+    if (irM != null) {
+      k.installRc = int.parse(irM.group(1)!);
+      continue;
+    }
+    final frM = _reKsuFeatureRc.firstMatch(line);
+    if (frM != null) {
+      k.featureRc = int.parse(frM.group(1)!);
+      continue;
+    }
+    final pfM = _reKsuPfdRc.firstMatch(line);
+    if (pfM != null) {
+      k.pfdRc = int.parse(pfM.group(1)!);
+      continue;
+    }
+    final svM = _reKsuSvcRc.firstMatch(line);
+    if (svM != null) {
+      k.svcRc = int.parse(svM.group(1)!);
+      continue;
+    }
+    final bcM = _reKsuBcRc.firstMatch(line);
+    if (bcM != null) {
+      k.bcRc = int.parse(bcM.group(1)!);
+      continue;
+    }
+    final spM = _reKsuSepolicyRc.firstMatch(line);
+    if (spM != null) {
+      k.sepolicyRcs.add(int.parse(spM.group(1)!));
+      continue;
+    }
+    final rpM = _reKsuResetpropRc.firstMatch(line);
+    if (rpM != null) {
+      k.resetpropRc = int.parse(rpM.group(1)!);
+      continue;
+    }
+    final inM = _reKsuInitrcRc.firstMatch(line);
+    if (inM != null) {
+      k.initrcRc = int.parse(inM.group(1)!);
+      continue;
+    }
+    final scM = _reKsuSuCompatSet0Rc.firstMatch(line);
+    if (scM != null) {
+      k.suCompatSet0Rc = int.parse(scM.group(1)!);
+      continue;
+    }
+    if (_reSuEnableOff.hasMatch(line)) {
+      k.suEnableOffLine = true;
+      continue;
+    }
+    if (line.contains('su_compat') && line.contains('set to 0')) {
+      k.suCompatDisabled = true;
       continue;
     }
     final suIdM = _reSuIdRc.firstMatch(line);

@@ -1,41 +1,43 @@
 /// CVE-2026-98260 独立路线（ONE_SHOT 一发全链）的设备侧 env / 命令 / 资产清单。
 ///
 /// 单独一个文件是为了**可单测**：这些字符串拼错了只会在真机上暴露（en 名写错
-/// ⇒ mrc34 的 getenv 读不到 ⇒ 静默退回默认值），与 `x645_env.dart` 同样的道理。
+/// ⇒ rk98260 的 getenv 读不到 ⇒ 静默退回默认值），与 `x645_env.dart` 同样的道理。
 ///
 /// 依据（真机 5/5 全链成功，§176：
-/// `docs/98260/2026-12-24_§176_单boot成功率_外来分配抢页_离线改进.md` §7–§9）
-/// · host 侧脚本 `work/tmp/s174_chain_wsl.sh` 的 BASE（除下记覆盖项，逐字保留）
+/// `docs/98260/2026-12-24_§176_单boot成功率_外来分配抢页_离线改进.md` §7–§9；
+/// §177：`docs/98260/2026-12-25_§177_rk98260改名_自研kopatch_KSU开关.md`）
+/// · host 侧脚本 `work/tmp/rk98260_shot_wsl.sh`（§177；= 之前 `s174_chain_wsl.sh`）的 BASE（除下记覆盖项，逐字保留）
 /// · 运行参数：ONE_SHOT=1 CHAIN_CAP=0 ATTEMPTS=30 MR_TIMEOUT=1800 STOP_ON_KSU=1
 ///   TRIPLE_COUNT=1 HALF_FALLBACK_AH=1 SLAB_MIN_MINE=28 FINIT_KO=/data/local/tmp/rk/module.ko
-/// · PURITY_MIN=0 ⇒ cabB_lf2.sh **跳过** purity 看门狗循环（那是「外来进程抢页」的主因）
+/// · PURITY_MIN=0 ⇒ runner **跳过** purity 看门狗循环（那是「外来进程抢页」的主因）
 ///
-/// 注意：`mr_clone.p5h` 里写死了 `/data/local/tmp/magic/{ko_patch,ksu-template.ko,
-/// syms_61258.txt,ksud_kernelsu.manager}` 与 `/data/local/tmp/rk/{module.ko,ksu_ready.ko}`，
-/// 路径不能改（改了二进制找不到文件）。
+/// §177 改名 + 自研 kopatch 后：全部资产都在 `/data/local/tmp/rk/`（不再用 `/data/local/tmp/magic`）。
+/// 二进制 `rk98260` 里写死的路径：`/data/local/tmp/rk/{rk98260_kopatch, ksu-template.ko,
+/// syms_61258.txt, ksud_kernelsu.manager, libadbroot.so, module.ko, ksu_ready.ko, tiny,
+/// ksu_load.log, finit.log}`（改了路径二进制找不到文件）。
 library;
 
-/// 设备侧目录（与 64560 路线共用 /data/local/tmp/rk）
+/// 设备侧目录（与 64560 路线共用 /data/local/tmp/rk；§177 起 98260 的全部资产都在这里）
 const String k98260RkDir = '/data/local/tmp/rk';
-const String k98260MagicDir = '/data/local/tmp/magic';
 
-// —— mrc34 硬编码 / 约定的设备路径 ——
-const String k98260Mrc34 = '$k98260RkDir/mrc34';
-const String k98260CabB = '$k98260RkDir/cabB.sh';
+// —— rk98260 二进制硬编码 / 约定的设备路径（§177）——
+const String k98260Bin = '$k98260RkDir/rk98260';                 // 原 mrc34（mr_clone.p5h）
+const String k98260RunSh = '$k98260RkDir/rk98260_run.sh';         // 原 cabB.sh
+const String k98260KoPatch = '$k98260RkDir/rk98260_kopatch';      // 自研 kopatch（替代 MagicRoot 的 ko_patch）
 const String k98260Tiny = '$k98260RkDir/tiny';
 const String k98260FinitKo = '$k98260RkDir/module.ko';
 const String k98260KsuReadyKo = '$k98260RkDir/ksu_ready.ko';
 const String k98260KsuLoadLog = '$k98260RkDir/ksu_load.log';
 const String k98260FinitLog = '$k98260RkDir/finit.log';
-const String k98260KoPatch = '$k98260MagicDir/ko_patch';
-const String k98260KsuTemplate = '$k98260MagicDir/ksu-template.ko';
-const String k98260Syms = '$k98260MagicDir/syms_61258.txt';
-const String k98260Ksud = '$k98260MagicDir/ksud_kernelsu.manager';
+const String k98260KsuTemplate = '$k98260RkDir/ksu-template.ko';
+const String k98260Syms = '$k98260RkDir/syms_61258.txt';
+const String k98260Ksud = '$k98260RkDir/ksud_kernelsu.manager';
+const String k98260LibAdbRoot = '$k98260RkDir/libadbroot.so';
 
-/// cabB.sh 的日志文件（TAG 决定文件名）
-String chain98260CabLog(String tag) => '$k98260RkDir/cab_$tag.log';
-String chain98260HelperLog(String tag) => '$k98260RkDir/cab_${tag}_h.log';
-String chain98260Done(String tag) => '$k98260RkDir/cab_$tag.done';
+/// rk98260_run.sh 的日志文件（TAG 决定文件名；§177 改名：原 cab_<TAG>.log）
+String chain98260CabLog(String tag) => '$k98260RkDir/rk98260_$tag.log';
+String chain98260HelperLog(String tag) => '$k98260RkDir/rk98260_${tag}_h.log';
+String chain98260Done(String tag) => '$k98260RkDir/rk98260_$tag.done';
 
 /// 一个要部署到设备的资产（APK 内路径 → 设备路径）
 class C98260Asset {
@@ -57,42 +59,44 @@ class C98260Asset {
 
 /// 98260 路线需要部署的全部资产（8 个）
 ///
+/// §177 资产（9 件，全部落 `/data/local/tmp/rk/`）：
 /// | 设备路径 | 来源 | 作用 |
 /// |---|---|---|
-/// | /data/local/tmp/rk/mrc34 | assets/98260/mrc34.gz | mr_clone.p5h（ONE_SHOT 全链二进制） |
-/// | /data/local/tmp/rk/cabB.sh | assets/98260/cabB.sh | 设备侧启动脚本（固定 env，跑 mrc34） |
-/// | /data/local/tmp/rk/tiny | assets/98260/tiny | EXEC_TARGET（336B 死循环 stub，缩短 exec 路径） |
-/// | /data/local/tmp/rk/module.ko | assets/module.ko | FINIT_KO（pwn4 模块：uid0 + 恢复 selinux initialized） |
-/// | /data/local/tmp/magic/ksu-template.ko | assets/ksu_template.ko.gz | 官方 KSU v3.3.1 LKM（会被当场 ko_patch） |
-/// | /data/local/tmp/magic/ko_patch | assets/98260/ko_patch.gz | 按本 boot slide 打 KSU 模块（vermagic + 225 SHN_ABS） |
-/// | /data/local/tmp/magic/syms_61258.txt | assets/98260/syms_61258.txt | 符号 link 地址表（226 行，ko_patch 用） |
-/// | /data/local/tmp/magic/ksud_kernelsu.manager | assets/98260/ksud_kernelsu.manager.gz | ksud late-load 用户态收尾（装 su） |
+/// | rk98260 | assets/98260/rk98260.gz | ONE_SHOT 全链二进制（§177 改名，md5 5d045302…） |
+/// | rk98260_run.sh | assets/98260/rk98260_run.sh | 设备侧 runner（固定 env，跑 rk98260） |
+/// | rk98260_kopatch | assets/98260/rk98260_kopatch.gz | 自研 kopatch：按当前 slide 打 KSU 模板（vermagic + SHN_ABS） |
+/// | tiny | assets/98260/tiny | EXEC_TARGET（336B 死循环 stub） |
+/// | module.ko | assets/module.ko | FINIT_KO（pwn4 模块） |
+/// | ksu-template.ko | assets/ksu_template.ko.gz | 官方 KSU v3.3.1 LKM 模板 |
+/// | syms_61258.txt | assets/98260/syms_61258.txt | 符号 link 地址表（226 行） |
+/// | ksud_kernelsu.manager | assets/98260/ksud_kernelsu.manager.gz | ksud（子命令全套：install/feature/…/su） |
+/// | libadbroot.so | assets/98260/libadbroot.so.gz | KernelSU 的 libadbroot.so（ksud install --libadbroot 用） |
 const List<C98260Asset> k98260Assets = [
-  C98260Asset('assets/98260/mrc34.gz', k98260Mrc34),
-  C98260Asset('assets/98260/cabB.sh', k98260CabB, gz: false),
+  C98260Asset('assets/98260/rk98260.gz', k98260Bin),
+  C98260Asset('assets/98260/rk98260_run.sh', k98260RunSh, gz: false),
+  C98260Asset('assets/98260/rk98260_kopatch.gz', k98260KoPatch),
   C98260Asset('assets/98260/tiny', k98260Tiny, gz: false),
   C98260Asset('assets/module.ko', k98260FinitKo,
       gz: false, uniqueModuleName: true),
   C98260Asset('assets/ksu_template.ko.gz', k98260KsuTemplate),
-  C98260Asset('assets/98260/ko_patch.gz', k98260KoPatch),
   C98260Asset('assets/98260/syms_61258.txt', k98260Syms, gz: false),
   C98260Asset('assets/98260/ksud_kernelsu.manager.gz', k98260Ksud),
+  C98260Asset('assets/98260/libadbroot.so.gz', k98260LibAdbRoot),
 ];
 
-/// 「加载 KernelSU 模块」开关的 env 键（**占位名**，等 98260 worker 定最终名后只改这一处 + 测试）。
+/// 「加载 KernelSU」开关的 env 键（§177 定稿；默认 1，关时才下发 `KSU_ENABLE=0`）。
 ///
-/// 语义（待新 mrc34 实现）：
-///   · 开关**开**（默认）⇒ 照旧做 KSU 段（ko_patch → finit(ksu_ready.ko) → ksud 初始化 → su）；
-///   · 开关**关** ⇒ mrc34 **跳过整个 KSU 段**，只做 ONE_SHOT 的 uid0 + enforce=0 + cap16。
-///     ⇒ 关时才下发 `KSU_ENABLE=0`；开时不下发这个键（让 mrc34 用它的默认=开）。
+/// 语义（rk98260 实现）：
+///   · 开关**开**（默认）⇒ 照旧做 KSU 段（rk98260_kopatch → finit(ksu_ready.ko) → ksud 子命令 → su）；
+///   · 开关**关** ⇒ rk98260 **跳过整个 KSU 段**，只做 ONE_SHOT 的 uid0 + enforce=0 + cap16。
+///     ⇒ 关时才下发 `KSU_ENABLE=0`；开时不下发这个键（让 rk98260 用它的默认=开）。
 const String k98260EnvKsuEnable = 'KSU_ENABLE';
 
-/// KSU feature 强制覆盖的 env 键（**占位名**，等 98260 worker 定最终名后只改这一处 + 测试）。
-///
-/// 值是 finit_module 的 `force_feature=<值>` 里的那串，形式 `name:0/1[,name:0/1…]`。
-/// 模块加载时生效（kernel/policy/feature.c 的 force_feature 参数；forced 的值会跳过 `.feature_config`）。
-/// 当前只用它下「启用 su」开关：su 关 ⇒ `su_compat:0`；su 开 ⇒ 不下发。
-const String k98260EnvKsuForceFeatures = 'KSU_FORCE_FEATURES';
+/// §177 定稿的「启用 su」env（默认 1）：`SU_ENABLE=0` ⇒ rk98260 不做 su 验证，并执行
+/// `ksud feature set su_compat 0`（不启用 sucompat）；开（默认）时不下发。
+/// 注：§177 另有 `KSU_MODE`（默认 install；late-load 回旧行为）、`KSU_FORCE_FEATURES`（默认空，
+/// 拼进 finit params 的 force_feature=…）——本 App 不设（用默认）。
+const String k98260EnvSuEnable = 'SU_ENABLE';
 
 /// 98260 路线参数（默认 = §176 验证过的那套：P373–P379 5/5 全链）
 class Chain98260Params {
@@ -100,10 +104,10 @@ class Chain98260Params {
   /// 30 发 ⇒ cap16 概率 ≈ 1-(1-0.15)^30 ≈ 99%（§176 表）。
   final int attempts;
 
-  /// 整发上限秒数（MR_TIMEOUT，传给 cabB.sh 里的 `timeout`）。
+  /// 整发上限秒数（MR_TIMEOUT，传给 rk98260_run.sh 里的 `timeout`）。
   final int mrTimeoutSec;
 
-  /// 候选 slab 严格度（SLAB_MIN_MINE）。注：cabB.sh 里 `SLAB_MIN_MINE=$PURITY_MIN` 会覆盖，
+  /// 候选 slab 严格度（SLAB_MIN_MINE）。注：runner 里 `SLAB_MIN_MINE=$PURITY_MIN` 会覆盖，
   /// 而 PURITY_MIN=0（关看门狗）⇒ 实际下发 0（=不设下限）；保留该键以与真机配方逐字对齐。
   final int slabMinMine;
 
@@ -113,13 +117,13 @@ class Chain98260Params {
   /// 「加载 KernelSU 模块」开关（默认**开**；见 [k98260EnvKsuEnable]）。
   ///
   /// 关 ⇒ 跳过整个 KSU 段（不加载 kernelsu），只做 ONE_SHOT 的 uid0+enforce=0+cap16。
-  /// 注：当前 mrc34 (p5h) 还不认识这个 env 键；等新 mrc34 给出最终 env 名后把 [k98260EnvKsuEnable] 改掉。
   final bool ksuEnabled;
 
-  /// KSU feature 强制覆盖串（`name:0/1[,name:0/1…]`；空串 = 不下发）。
+  /// 「启用 su」开关（§177：`SU_ENABLE`；默认**开**）。
   ///
-  /// 当前只用它下「启用 su」开关：su 关 ⇒ `su_compat:0`；su 开（默认）⇒ 空串（不下发）。
-  final String ksuForceFeatures;
+  /// 关 ⇒ rk98260 不做 su 验证，并执行 `ksud feature set su_compat 0`
+  /// （KSU 模块照常加载、其余 KSU 初始化照跑）；开（默认）⇒ 下发不下发该键。
+  final bool suEnabled;
 
   const Chain98260Params({
     this.attempts = 30,
@@ -127,7 +131,7 @@ class Chain98260Params {
     this.slabMinMine = 28,
     this.finitKo = k98260FinitKo,
     this.ksuEnabled = true,
-    this.ksuForceFeatures = '',
+    this.suEnabled = true,
   });
 
   /// 与 §176 §6 / §9 的「真机验证清单」逐项一致
@@ -173,9 +177,9 @@ Map<String, String> chain98260EnvMap({
       'MULTI_CRED_AT': '0x1e58',
       'TXQ_SELF': '0',
       'REALCRED_ZERO': '1',
-      // ★ PURITY_MIN=0 ⇒ cabB.sh (cabB_lf2.sh) **跳过**每 0.3s fork grep/sed/tail 的看门狗循环
+      // ★ PURITY_MIN=0 ⇒ runner **跳过**每 0.3s fork grep/sed/tail 的看门狗循环
       //   （§176：那正是「命中后目标页被外来进程 mm_page_alloc 抢走」的主因）；
-      //   因为 PMIN=0，cabB 传给 mrc34 的 SLAB_MIN_MINE 也是 0。
+      //   因为 PMIN=0，runner 传给 rk98260 的 SLAB_MIN_MINE 也是 0。
       'PURITY_MIN': '0',
       // —— §176 的 ONE_SHOT 运行参数（P373–P379 同款）——
       'ONE_SHOT': '1',
@@ -190,9 +194,9 @@ Map<String, String> chain98260EnvMap({
       // 「加载 KernelSU 模块」开关（默认开）：关时下发 `KSU_ENABLE=0`（跳过整个 KSU 段）；
       // 开时**不下发**（让 mrc34 用默认=开）。
       if (!p.ksuEnabled) k98260EnvKsuEnable: '0',
-      // 「启用 su」（su_compat feature）关时说 `KSU_FORCE_FEATURES=su_compat:0`；开时不下发。
-      if (p.ksuForceFeatures.isNotEmpty)
-        k98260EnvKsuForceFeatures: p.ksuForceFeatures,
+      // 「启用 su」（§177 `SU_ENABLE`）关时下发 `SU_ENABLE=0`（rk98260 不做 su 验证 +
+      // `ksud feature set su_compat 0`）；开时不下发。
+      if (!p.suEnabled) k98260EnvSuEnable: '0',
     };
 
 /// 设备侧 env 串（`k=v` 以空格分隔；值里不含空格）
@@ -204,12 +208,12 @@ String chain98260Env({
   return m.entries.map((e) => '${e.key}=${e.value}').join(' ');
 }
 
-/// 整链启动命令（Shizuku shell 以 uid 2000 执行；会阻塞到 cabB.sh 结束）。
+/// 整链启动命令（Shizuku shell 以 uid 2000 执行；会阻塞到 rk98260_run.sh 结束）。
 ///
-/// 与 host 端 `s174_chain_wsl.sh` 的 `adb shell "cd /data/local/tmp/rk && env TAG=… … sh cabB.sh"`
+/// 与 host 端 `rk98260_shot_wsl.sh` 的 `adb shell "cd /data/local/tmp/rk && env TAG=… … sh rk98260_run.sh"`
 /// 等价；另外多做了两件事：
-///   · `rm -f` 清掉上一发的 `cab_<TAG>.log` / `ksu_load.log` / `finit.log` / `ksu_ready.ko`
-///     （★ ksu_load.log 与 finit.log 是 mrc34 用 O_APPEND 打开的，不清会把上一次的
+///   · `rm -f` 清掉上一发的 `rk98260_<TAG>.log` / `ksu_load.log` / `finit.log` / `ksu_ready.ko`
+///     （★ ksu_load.log 与 finit.log 是 rk98260 用 O_APPEND 打开的，不清会把上一次的
 ///     `KSU_FINIT ok=1` / `SU_ID_RC=0` 混进本次解析 ⇒ 假成功）；
 ///   · 末尾 `echo __RC=$?` 回传壳返回码（正常跑完是 0）。
 String chain98260LaunchCmd({
@@ -219,9 +223,9 @@ String chain98260LaunchCmd({
     'cd $k98260RkDir && rm -f ${chain98260CabLog(tag)} ${chain98260HelperLog(tag)} '
     '${chain98260Done(tag)} $k98260KsuLoadLog $k98260FinitLog $k98260KsuReadyKo && '
     'env ${chain98260Env(tag: tag, p: p)} '
-    'sh cabB.sh; echo __RC=\$?';
+    'sh rk98260_run.sh; echo __RC=\$?';
 
-/// 语法上安全的 TAG（文件名 `cab_<TAG>.log` 用）：`p` + MMDD_HHMMSS
+/// 语法上安全的 TAG（文件名 `rk98260_<TAG>.log` 用）：`p` + MMDD_HHMMSS
 String new98260Tag([DateTime? now]) {
   final d = now ?? DateTime.now();
   String two(int v) => v.toString().padLeft(2, '0');
