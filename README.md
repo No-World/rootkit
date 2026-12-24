@@ -120,8 +120,8 @@ cp android/key.properties.example android/key.properties    # 填自己的 keyst
   | **98260**（新，独立路线） | ONE_SHOT 一发全链：一次 UAF → uid0+enforce=0+cap16 → 当场 slide/ko_patch → finit(module.ko) → finit(KernelSU) → ksud → su = `u:r:ksu:s0` | App 真机验证 2026-12-25 **attempt 1/30 一发全链成功**（lab 5/5）；详见 [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md) |
   98260 只验证过 `6.12.58-android16-6-g3a7ac1674240-abogki541502914` 这个内核；运行期间 **不要跑 `adb shell` 轮询**
   （§176：外来分配会抢走目标页），要求干净 boot（Enforcing、load ≤ 25、无 kernelsu）。切回 64560 即恢复原链。
-  **状态监控（状态条最前面）会直接显示当前用的 CVE 号**：`路线 64560 · CVE-2026-64560` /
-  `路线 98260 · CVE-2026-98260`（选项里路线说明也带 CVE 编号）。
+  **状态监控（状态条最前面）会直接显示当前用的 CVE 号**：`CVE-2026-64560` / `CVE-2026-98260`
+  （选项里路线说明也带 CVE 编号）。
 - **打开 App 会先探测现状**（Shizuku 授权后自动执行，无需点开始）：顶部显示
   `现状：SELinux=… · KSU 已/未加载 · su 可用性 · 资产 n/4`（98260 路线为 `n/8`）。
 - **更新检查**（选项里可关，默认开）：启动 2 秒后向 GitHub 读最新**正式** Release

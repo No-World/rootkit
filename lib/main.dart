@@ -448,9 +448,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _healthRow() {
     final h = chain.health;
     final items = <String>[];
-    // 路线 + 当前使用的 CVE 编号（64560 → CVE-2026-64560 / 98260 → CVE-2026-98260）
-    // —— 直接显示在状态条最前面，避免误跑错链，也一眼能看出用的是哪个漏洞
-    items.add(chain.route.label);
+    // 当前路线所用的 CVE 编号（64560 → CVE-2026-64560 / 98260 → CVE-2026-98260）
+    // —— 直接显示在状态条最前面（CVE 号本身就说明了哪条链，不再拼「路线 98260」）
+    items.add(chain.route.cve);
     final t = int.tryParse(h['T'] ?? '');
     if (t != null && t > 0) {
       // 分档与参考实现一致：≤40 最佳 / ≤55 可用 / >55 偏高
