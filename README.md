@@ -91,6 +91,7 @@ flutter build apk --release
 
 ```bash
 bash scripts/prepare_assets.sh                              # 从 ../cve-2026-64560 生成原生载荷
+LAB=/path/to/cve-2026-64560 bash scripts/prepare_assets.sh   # 源码不在 ../ 时用 LAB 指定
 cp android/key.properties.example android/key.properties    # 填自己的 keystore（本地签名用）
 ```
 签名来源优先级：**环境变量 > `android/key.properties` > debug 签名**。
@@ -106,7 +107,7 @@ cp android/key.properties.example android/key.properties    # 填自己的 keyst
 - `lib/chain.dart`：阶段机 + 重试 + 命中率统计 + 建议
 - `lib/chain98260_env.dart` / `lib/chain98260_log.dart`：**CVE-2026-98260 独立路线**（ONE_SHOT 一发全链）的
   env/命令构造与日志解析（纯 Dart，可离线单测；见 [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md)）
-- `assets/`：x645(exploit)、pc(候选探针)、module.ko(pwn4 模块)、ml2(加载器)、ksupatch、ksu_template.ko
+- `assets/`：x645(exploit，编自 `../cve-2026-64560/exploit_64560_arw.c`)、pc(候选探针)、module.ko(pwn4 模块)、ml2(加载器)、ksupatch、ksu_template.ko
 - `assets/98260/`（§177 改名 + 自研 kopatch）：`rk98260`（ONE_SHOT 全链二进制）/ `rk98260_run.sh`（设备侧 runner）/ `rk98260_kopatch`（自研，按当场 slide 给 KSU 模板打补丁）/ `tiny` / `syms_61258.txt` / `ksud_kernelsu.manager` / `libadbroot.so`（KernelSU 的）；`module.ko` 与 `ksu_template.ko` 复用 64560 的资产
 
 ---
@@ -313,6 +314,7 @@ CI `build-debug` 绿了才合并。发版 = 合并进 `main` → 打 tag → 发
 | [`docs/02-architecture.md`](docs/02-architecture.md) | App 架构：Shizuku 双接口、阶段机、资产流水线、5 项自动校准、体积与失败面 |
 | [`docs/03-roadmap.md`](docs/03-roadmap.md) | 适配其他内核的步骤、rootless 路径、稳定性与风险表、明确不做/不可达的项 |
 | [`docs/04-benchmark.md`](docs/04-benchmark.md) | **实测基准**：160+ 发参数 A/B（管道页预算、喷页量、delete 线程、阈值）、成功率/panic 统计、可复现命令与判定口径，以及「温度因素被数据推翻」的更正记录 |
+| [`docs/05-64560-align.md`](docs/05-64560-align.md) | 64560 优化合入主线（P1-9 / P1-11 / P1-10）：x645 的真实源码是 `exploit_64560_arw.c`、三项对齐、资产重编 md5、`force_feature` 为何不传、2026-12-24 真机验证结果 |
 | [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md) | **CVE-2026-98260 独立路线**：为什么独立而不是替换 64560、打包的 8 个资产、Shizuku 下的执行命令/参数、日志判据与阶段/进度、失败归因/提示表、真机验证清单 |
 
 ## 许可证

@@ -99,6 +99,53 @@
 - **新增单测** `test/log_scroll_test.dart`（`logIsAtBottom` 纯函数 6 条）+
   `test/chain_boot_options_test.dart`（选项未读时 `detectStatus()` 空操作 3 条）。
 
+## 未发布 — 2026-12-24 — 64560 优化合入（P1-9 / P1-11 / P1-10；assets 重编 + 真机验证）
+
+- **资产重编：把 64560 的离线优化真正合进 APK（之前只停在「源码 + `.new`」）**
+  `assets/{x645,pc,ksupatch}` 之前都是十月的旧构建，而 lab 源码已经改了三处；
+  用 `scripts/prepare_assets.sh` 重编 + gzip。详表见 [`docs/05-64560-align.md`](docs/05-64560-align.md)。
+  · **x645 ← `exploit_64560_arw.c`（App 真正跑的载荷），不是 `exploit_64560.c`**：
+    上一轮 P1-11 的 4 项全改在 `exploit_64560.c` 上，但 `prepare_assets.sh` 编 x645 用的是
+    `exploit_64560_arw.c` ⇒ 那 4 项里只有「selinux base-7 默认」在 arw 中本来就存在。
+    本轮把剩下 3 项移植到 arw 再编进 x645：
+    ① 落地判据改成 `is_landed_node(v,q)`（内核指针区间 + `(v&0xfff)==(q&0xfff)` 同页自证 +
+    `(q%0x100)==0x78` 槽偏移），替换 7 处扫描（`scan_pipes` / `scan_v8` 的 pipe·pipe2·sock /
+    `anon2_scan` / anon LEAK / `spray_worker` LEAK）。旧 `(v&0xfff)==(q&0xfff)` 把 4K 页内
+    任意 8 字节偏移都算 LEAK（假阳性）。
+    ③ mode4 的 `node+0x20`（`ctmr->head`）从 `0x4141414141414141` 改 `0`（`fill_fake_page` /
+    `uhid_spray` / `build_uhid_ev`）—— 非 0 时 `posix_cpu_timer_del` 会解引用野指针。
+    ④ drain 判据补 `min_drain`：新增 `DRAIN_SLACK 320` / `g_min_drain_ms=4500` / `g_baseline_active` /
+    `P645_MIN_DRAIN_MS`（设 0 可关掉下限）；**运行时行为变化**：drain 至少等满 4500ms 才早退，
+    单发略久（`P645_DRAIN_WAIT_MS` 25000 仍是上限）。
+    md5：旧 `54141c77…`（867800B）→ 新 `ef383fe2…`（868040B）。
+  · **pc ← `probe_cand.c`**：P1-9 的 bit16 公式 `((cred+0x40)>>16)&1` 进资产；同时**撤掉**
+    上一轮加的 `force_feature=adb_root:1`（见下条）。旧 `292b72d9…` → 新 `d1b7bc51…`。
+  · **ksupatch ← `ksupatch.c`**：P1-10 的 vermagic 改写 + SHN_XINDEX + `--release` 进资产；
+    host 实测 `ksu_template.ko` → `225/225 patched, missing=0`、
+    `VERMAGIC=6.12.58-android16-6-g3a7ac1674240-abogki541502914-4k …`；旧 `a5eabfa2…` → 新 `10f38ea1…`。
+  · `koquery` / `ml2.gz` / `module.ko` / `ksu_template.ko.gz` 源码没变，重编后只差 build-id 或
+    GCC 补丁版本串 ⇒ **保留旧资产**，不引入字节噪声。
+- **`scripts/prepare_assets.sh` 支持 `LAB=` 覆盖**：原来的 `LAB=../cve-2026-64560` 在 git worktree
+  布局里不存在，改成 `LAB=${LAB:-../cve-2026-64560}`；并注明 x645 的来源与 P1-11 已合入。
+- **不给 `ml2` 传 `force_feature=adb_root:1`**：`modload.c` 只把 `argv[2]` 当 `finit_module` 的
+  uargs，`argv[3]` 直接被丢弃 ⇒ 那是空操作。`chain.dart` 保持 `allow_shell=1`（不塞失效写法），
+  `probe_cand.c` 那一处也撤回并加注释。KSU 3.3.1 的 `force_feature=shell_su_adb_only:0` 属
+  KSU 版本迭代那条线，本轮不动。
+- **新增 `test/payload_assets_test.dart`**：解 `assets/*.gz` 断言「只有新源码才编得出来」的锚点串
+  （x645 的 `P645_MIN_DRAIN_MS`、ksupatch 的 `xindex_repaired=` / `--release`、pc 不含 `force_feature`）
+  —— 防「源码改了、assets 还是旧构建」这类假象重演。`flutter test` 101/101 通过；`flutter analyze` 49 条既有告警（无 error）。
+- **真机验证（2026-12-24，MLY-AN00 / 6.12.58，boot `eda7cd13`）全链通**：
+  permissive try1 命中（`LEAK_ORACLE off=0xc78`、`v8_drain drained=1 wait=7908ms`）→ pc 14 候选
+  （`bit16 == ((cred+0x40)>>16)&1` 14/14 全对）→ phase1 try2 命中 `CAPBND_ZERO idx=13`
+  → phase2 try3 命中 `CAPEFF_OK` → `TRYLOAD ret=0` / `AFTER_MOD uid=0` / `ROOT_OK` →
+  ksupatch `225/225 patched, missing=0` + `VERMAGIC=6.12.58-…`（默认读 osrelease）+ ml2 `finit ret=0`
+  → `kernelsu` 在 `/proc/modules`、`su -c id` → `u:r:ksu:s0`。三次命中的槽偏移均 `%0x100==0x78`，
+  `min_drain` 生效（wait 5111/7759/7908ms ≥ 4500），命中后 10+ 分钟无重启（boot_id 未变）。
+  详见 `docs/05-64560-align.md` §6。新发现（不阻塞本 PR）：probe_cand 的 `try_load_ksu` 没先
+  `echo 0 > kptr_restrict`（本机 `kptr_restrict=2`）⇒ 候选自加载 KSU 走不通，App 的 ⑥ 会等 24s
+  后回退 root-shell 路径（能过）；`try_load_ksu` 里 `… | tail -4; echo PATCH_RC=$?` 的 `$?` 是
+  `tail` 的，恒 0（不可当判据）。
+
 ## v1.0.18 — 2026-11-17 — BKQ-AN10 适配修复
 - **★ 修 `permissive` 阶段「判据通过但内核零写入」（关键 bug）**：
   载荷构造 `fake_node` 时读的是 `P645_LEFT`（符号 `g_left_arg`，配置结构 `+0xA8`），

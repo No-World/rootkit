@@ -4,8 +4,10 @@
 # 原生源码在 ../cve-2026-64560/（未随本仓库发布）；仓库内保留预编译产物，
 # 便于 CI/直接构建。第三方许可见 third_party/kernelsu/。
 #
-# 依赖（相对本仓库）：../cve-2026-64560/ 下的源码与二进制
-#   exploit_64560_arw.c → x645        （CVE-2026-64560 利用器）
+# 依赖（相对本仓库，可用 LAB 环境变量覆盖）：../cve-2026-64560/ 下的源码与二进制
+#   exploit_64560_arw.c → x645        （CVE-2026-64560 利用器，App 实际跑的主载荷；
+#                                      已含 2026-12-20 P1-11 四项对齐：is_landed_node /
+#                                      mode4 node+0x20 归 0 / min_drain 4500 / selinux base-7）
 #   probe_cand.c        → pc          （候选进程探针：perf 抓 cred + 自加载模块）
 #   pwn_mod.c           → module.ko   （自制内核模块：uid=0 + 恢复 selinux initialized）
 #   modload.c           → ml2         （finit_module 加载器）
@@ -15,7 +17,9 @@
 #   kallsyms_6.12.58.bin.gz → 离线符号表（scripts/mk_symtab.py 生成）
 set -eu
 cd "$(dirname "$0")/.."
-LAB=../cve-2026-64560
+# LAB 可覆盖：worktree（git worktree 布局）里 ../cve-2026-64560 不存在，
+# 构建时传 LAB=/path/to/lab/cve-2026-64560 即可。
+LAB=${LAB:-../cve-2026-64560}
 A=assets
 mkdir -p "$A"
 CC=${CC:-aarch64-linux-gnu-gcc}

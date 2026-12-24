@@ -71,6 +71,11 @@ env(部署+校准) → ①permissive → ②probe cred → ③零写 cap_bset
 ## 4. 资产流水线
 
 1. 构建期：二进制放 `assets/`，除 `module.ko` 外都 `gzip -9`（APK 内体积 17.9MB → 见 §6）；
+   来源见 `scripts/prepare_assets.sh`（源码在 `../cve-2026-64560`，可用 `LAB=` 覆盖）：
+   **x645 ← `exploit_64560_arw.c`**（App 实际跑的载荷，不是 `exploit_64560.c`）· pc ← `probe_cand.c` ·
+   ksupatch ← `ksupatch.c` · koquery ← `koquery.c` · ml2 ← `modload.c` · module.ko ← `pwn_mod.c`。
+   **改了源码必须重跑脚本**：否则会出现「源码已改、APK 里还是旧构建」的假象；
+   `test/payload_assets_test.dart` 用「只有新源码才编得出来的锚点串」拦这类不同步（纯 Dart，CI 能跑）。
 2. 运行期（env 阶段）：`cat > 文件`（stdin 传 base64 二进制）→ `chmod 755` → `wc -c` 校验字节数
    （只校验文件名会把“半截文件”判成成功）；
 3. 目录权限 `755`：该目录里的二进制会被 **root shell 以 root 执行**，
