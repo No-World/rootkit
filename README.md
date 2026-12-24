@@ -117,7 +117,7 @@ cp android/key.properties.example android/key.properties    # 填自己的 keyst
   | 路线 | 做什么 | 状态 |
   |---|---|---|
   | **64560**（默认） | 原 8 阶段链：permissive → 候选 cred → 零写 cap_bset → 指针写 cap_effective → 模块 → KSU → su | 见 §1–§6 |
-  | **98260**（新，独立路线） | ONE_SHOT 一发全链：一次 UAF → uid0+enforce=0+cap16 → 当场 slide/ko_patch → finit(module.ko) → finit(KernelSU) → ksud → su = `u:r:ksu:s0` | lab 真机 5/5 全链；App 侧等真机验证，详见 [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md) |
+  | **98260**（新，独立路线） | ONE_SHOT 一发全链：一次 UAF → uid0+enforce=0+cap16 → 当场 slide/ko_patch → finit(module.ko) → finit(KernelSU) → ksud → su = `u:r:ksu:s0` | App 真机验证 2026-12-25 **attempt 1/30 一发全链成功**（lab 5/5）；详见 [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md) |
   98260 只验证过 `6.12.58-android16-6-g3a7ac1674240-abogki541502914` 这个内核；运行期间 **不要跑 `adb shell` 轮询**
   （§176：外来分配会抢走目标页），要求干净 boot（Enforcing、load ≤ 25、无 kernelsu）。切回 64560 即恢复原链。
 - **打开 App 会先探测现状**（Shizuku 授权后自动执行，无需点开始）：顶部显示

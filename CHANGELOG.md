@@ -32,7 +32,15 @@
 - **新增离线单测**：`test/chain98260_env_test.dart`（env 无重复键 / §176 参数钉死 / 启动命令 / 资产真实存在且 pubspec 已声明）、
   `test/chain98260_log_test.dart`（P373 成功全字段 + P375 foreign+half + P363 cap16 + KSU 7 种失败 + 增量/截断）、
   `test/chain_route_test.dart`（64560↔98260 切换/标题/阶段数、失败建议文案）；`flutter test` 全绿，`flutter analyze` 无 error。
-- **待做**：真机验证（清单见 docs/06 §7）；App 侧的 env 检查/资产部署/整链还未经真机跑过（lab 5/5 的证据来自 host 脚本）。
+- **真机验证（2026-12-25，HONOR MLY-AN00，boot `685e347e`，debug APK v1.0.18-debug，Shizuku-Next 14.0.35-next）：✅ attempt 1/30 一发全链成功**：
+  UI 切 98260 → 点开始 → `[98260] shell rc=0（96s）`；cab 日志 `page_freed=1 pfn=0xaeead4 order=1` → `enforce after reap=0`
+  → `cap16=1` → `SELF FOUR ZERO` → `attempt 1 达成` → `STOP_ON_KSU`；ksu_load.log：`KSU_SLIDE slide=0x1316000000` →
+  `PATCHED=226 MISSING=0 REPAIRED=0` → `KO_PATCH_RC=0` → `KSU_FINIT ok=1` → `KSU_MODS=1` → `KSU_LATE_RC=0` →
+  `kernelsu Live` → `su -c id` = `uid=0(root) … context=u:r:ksu:s0`。App 侧：8 件资产 7 件同大小跳过、`ko_patch` 被重写（旧 7992B→16KB 的 NDK 构建）；
+  实时进度 3 条（dart:io 直读生效）；无失败误报；成功后弹「越狱成功」窗口；二次点击走 alreadyRooted 短路；切回 64560 UI 正常（0/8、资产 4/4）。
+  卡点：重启后 BFU 锁屏时 `adb/pm install` 报 `INSTALL_FAILED_ABORTED: User rejected permissions`（解锁后正常）；重启后需在 Shizuku app 里手动点「启动」。
+  详见 [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md) §7。
+- **未做**：`CAB_WATCHDOG=1` 的 foreign 对照（可选）；64560 路线整链回归（只做了 UI 切回检查；PR #16 的资产对齐另测）。
 
 ## v1.0.18 — 2026-11-17 — BKQ-AN10 适配修复
 - **★ 修 `permissive` 阶段「判据通过但内核零写入」（关键 bug）**：
