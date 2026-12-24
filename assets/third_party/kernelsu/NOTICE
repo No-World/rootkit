@@ -56,3 +56,18 @@ Project repository
 
 https://github.com/No-World/rootkit
 Compliance materials: https://github.com/No-World/rootkit/tree/main/third_party/kernelsu
+
+Other KernelSU binaries shipped by the app
+------------------------------------------
+
+File:    assets/98260/ksud_kernelsu.manager.gz  (decompressed: ksud)
+Origin:  KernelSU userspace `ksud` (KernelSU upstream, v3.3.1 series)
+SHA256 (gz):      3fb39803f3ad209287a5f7dfa60746f49f318518eaf0732fd77065f2ac731c4a
+SHA256 (raw):     4f7d5fd65631915ea579ff406bd9cbe58217f2c91dac6527f5b2f28ad4508171
+License: GPL-2.0 (see COPYING / corresponding source in third_party/kernelsu/)
+
+File:    assets/98260/libadbroot.so.gz  (decompressed: libadbroot.so)
+Origin:  KernelSU userspace library (libadbroot.so, distributed with the KernelSU manager APK)
+SHA256 (gz):      85d0294d4974f40c46c46639970e0f4c3ad55bcdeb51a14e072f9c445f4e2e8e
+SHA256 (raw):     984f8334ae9d67d3e8a4d536b5e445a2b38e47fc31cd5843dd6744cbe0f9d2e7
+License: GPL-2.0 (see COPYING / corresponding source in third_party/kernelsu/)

@@ -1,0 +1,69 @@
+#!/bin/bash
+# prepare_assets_98260.sh — 重建 CVE-2026-98260 路线（docs/06-cve-2026-98260-route.md）的 assets/98260/*
+#
+# §177（2026-12-25 晚）：98260 线改名 + 全自研（不再用 MagicRoot 的 ko_patch / AGPL）。
+# 所有源都在 lab（D:\honor_root）：
+#   RK98260 : lab/rk98260/rk98260              （ONE_SHOT 全链二进制，md5 5d04530273dcb075816eed38c7760aad）
+#   RUNNER  : work/tmp/rk98260_run.sh          （设备侧 runner，md5 eb6cd4aa9a46890e251655f15c326f3f）
+#   KOPATCH : lab/rk98260/rk98260_kopatch      （自研 kopatch，md5 52131c16bc3d0003e37d43d4f4a33322）
+#   TINY    : work/tmp/tiny                    （336B EXEC_TARGET stub）
+#   SYMS    : work/tmp/mrg/magic/syms_61258.txt（226 行符号表，_printk 0xffffffc08012c944）
+#   KSUD    : work/tmp/honeclick/assets/ksud   （KernelSU ksud，部署为 ksud_kernelsu.manager）
+#   ADBROOT : 设备 /data/local/tmp/magic/libadbroot.so 拉下来的那份
+#             （9392 B，md5 75a2795fcde1e2bb44eee17d6693215d；KernelSU 的 libadbroot.so）
+#
+# 另有两件不在这里生成（复用 64560 的资产，App 部署时改名）：
+#   assets/module.ko        → 设备 /data/local/tmp/rk/module.ko（FINIT_KO）
+#   assets/ksu_template.ko.gz → 设备 /data/local/tmp/rk/ksu-template.ko
+#
+# 也可用环境变量覆盖任一路径：RK98260= RUNNER= KOPATCH= TINY= SYMS= KSUD= ADBROOT=
+set -eu
+cd "$(dirname "$0")/.."
+A=assets/98260
+mkdir -p "$A"
+
+echo "[1/7] rk98260 <- lab/rk98260/rk98260（gzip）"
+RK98260=${RK98260:-/d/honor_root/lab/rk98260/rk98260}
+[ -f "$RK98260" ] || { echo "缺 $RK98260（用 RK98260=… 指定）"; exit 1; }
+gzip -9 -n -c "$RK98260" > "$A/rk98260.gz"
+
+echo "[2/7] rk98260_run.sh <- work/tmp/rk98260_run.sh"
+RUNNER=${RUNNER:-/d/honor_root/work/tmp/rk98260_run.sh}
+[ -f "$RUNNER" ] || { echo "缺 $RUNNER（用 RUNNER=… 指定）"; exit 1; }
+cp "$RUNNER" "$A/rk98260_run.sh"
+
+echo "[3/7] rk98260_kopatch <- lab/rk98260/rk98260_kopatch（gzip）"
+KOPATCH=${KOPATCH:-/d/honor_root/lab/rk98260/rk98260_kopatch}
+[ -f "$KOPATCH" ] || { echo "缺 $KOPATCH（用 KOPATCH=… 指定）"; exit 1; }
+gzip -9 -n -c "$KOPATCH" > "$A/rk98260_kopatch.gz"
+
+echo "[4/7] tiny"
+TINY=${TINY:-/d/honor_root/work/tmp/tiny}
+[ -f "$TINY" ] || { echo "缺 $TINY（用 TINY=… 指定）"; exit 1; }
+cp "$TINY" "$A/tiny"
+
+echo "[5/7] syms_61258.txt"
+SYMS=${SYMS:-/d/honor_root/work/tmp/mrg/magic/syms_61258.txt}
+[ -f "$SYMS" ] || { echo "缺 $SYMS（用 SYMS=… 指定）"; exit 1; }
+cp "$SYMS" "$A/syms_61258.txt"
+
+echo "[6/7] ksud_kernelsu.manager <- KernelSU ksud（gzip）"
+KSUD=${KSUD:-/d/honor_root/work/tmp/honeclick/assets/ksud}
+[ -f "$KSUD" ] || { echo "缺 $KSUD（用 KSUD=… 指定）"; exit 1; }
+gzip -9 -n -c "$KSUD" > "$A/ksud_kernelsu.manager.gz"
+
+echo "[7/7] libadbroot.so <- 设备拉下来的那份（gzip）"
+ADBROOT=${ADBROOT:-/d/tmp/libadbroot.so}
+[ -f "$ADBROOT" ] || { echo "缺 $ADBROOT（用 ADBROOT=… 指定；从设备 /data/local/tmp/magic/libadbroot.so 拉）"; exit 1; }
+gzip -9 -n -c "$ADBROOT" > "$A/libadbroot.so.gz"
+
+chmod 644 "$A"/*
+echo "---- md5（gzip 文件）----"
+md5sum "$A"/*
+echo "---- 解压后 md5（应与设备/§177 文档一致）----"
+for f in rk98260 rk98260_kopatch ksud_kernelsu.manager libadbroot.so; do
+  printf '%s ' "$f"; gzip -dc "$A/$f.gz" | md5sum | cut -d' ' -f1
+done
+printf 'rk98260_run.sh '; md5sum "$A/rk98260_run.sh" | cut -d' ' -f1
+echo "预期：rk98260=5d04530273dcb075816eed38c7760aad  rk98260_kopatch=52131c16bc3d0003e37d43d4f4a33322"
+echo "      ksud_kernelsu.manager=b7b87ee9dc0e57a393a28d88055e06fa  libadbroot.so=75a2795fcde1e2bb44eee17d6693215d  rk98260_run.sh=eb6cd4aa9a46890e251655f15c326f3f"

@@ -501,6 +501,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _healthRow() {
     final h = chain.health;
     final items = <String>[];
+    // 当前路线所用的 CVE 编号（64560 → CVE-2026-64560 / 98260 → CVE-2026-98260）
+    // —— 直接显示在状态条最前面（CVE 号本身就说明了哪条链，不再拼「路线 98260」）
+    items.add(chain.route.cve);
     final t = int.tryParse(h['T'] ?? '');
     if (t != null && t > 0) {
       // 分档与参考实现一致：≤40 最佳 / ≤55 可用 / >55 偏高
@@ -528,7 +531,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? '管理器 ${chain.ksuAppVersion.isEmpty ? "已装" : "v${chain.ksuAppVersion}"}'
         : '管理器 未装');
     items.add((h['S'] ?? '0').trim() == '1' ? 'su ✓' : 'su ✗');
-    if ((h['A'] ?? '').isNotEmpty) items.add('资产 ${h['A']}/4');
+    if ((h['A'] ?? '').isNotEmpty) items.add('资产 ${h['A']}/${chain.assetTotal}');
+    if ((h['L'] ?? '').isNotEmpty) items.add('load ${h['L']}');
     if (chain.lastResetType.toLowerCase().contains('panic'))
       items.add('上次 panic');
     final kv = chain.calib.kernelVersion;
@@ -828,23 +832,58 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('su 已验证通过：', style: TextStyle(fontSize: 13)),
-              SizedBox(height: 4),
-              const SelectableText('uid=0(root) … context=u:r:ksu:s0',
-                  style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 11.5,
-                      color: Color(0xFF4CAF80))),
-              const SizedBox(height: 10),
-              const Text('KernelSU 面板如果还显示「未安装 / 未工作」，通常是管理器状态没刷新。',
-                  style: TextStyle(fontSize: 12)),
-              const SizedBox(height: 6),
-              const Text('建议顺序：① 先试「软重启」（只重启框架，KSU 模块保留）→ ② 再打开 KernelSU。',
-                  style: TextStyle(fontSize: 12)),
-              const SizedBox(height: 6),
-              const Text('软重启无效时，再用右上角的「重启」（正常重启；重启后需要重新运行本工具）。',
-                  style: TextStyle(fontSize: 11, color: Colors.white54)),
-              const SizedBox(height: 6),
+              if (!chain.optKsuEnable) ...[
+                const Text('已拿到 uid0 + enforce=0 + cap16（「加载 KernelSU」开关已关）：',
+                    style: TextStyle(fontSize: 13)),
+                const SizedBox(height: 4),
+                const SelectableText('uid=0 · enforce=0 · cap_effective bit16（未加载 kernelsu / 无 su）',
+                    style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11.5,
+                        color: Color(0xFF4CAF80))),
+                const SizedBox(height: 10),
+                const Text('没有加载 KernelSU / 没有 su（选项里的「加载 KernelSU」开关是关的）。',
+                    style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 6),
+                const Text('要 KSU / su：到 选项 打开「加载 KernelSU」后再跑一次。',
+                    style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 6),
+              ] else if (!chain.optSuEnable) ...[
+                const Text('已越狱 + KSU 模块已加载（未启用 su）：',
+                    style: TextStyle(fontSize: 13)),
+                const SizedBox(height: 4),
+                const SelectableText(
+                    'uid=0 · enforce=0 · cap16 · kernelsu Live（su_compat 已关）',
+                    style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11.5,
+                        color: Color(0xFF4CAF80))),
+                const SizedBox(height: 10),
+                const Text('「启用 su（su_compat）」开关是关的：KSU 模块照常加载，但不启用 sucompat、不做 su 验证。',
+                    style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 6),
+                const Text('要 su：到 选项 打开「启用 su（su_compat）」后再跑一次。',
+                    style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 6),
+              ] else ...[
+                const Text('su 已验证通过：', style: TextStyle(fontSize: 13)),
+                SizedBox(height: 4),
+                const SelectableText('uid=0(root) … context=u:r:ksu:s0',
+                    style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11.5,
+                        color: Color(0xFF4CAF80))),
+                const SizedBox(height: 10),
+                const Text('KernelSU 面板如果还显示「未安装 / 未工作」，通常是管理器状态没刷新。',
+                    style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 6),
+                const Text('建议顺序：① 先试「软重启」（只重启框架，KSU 模块保留）→ ② 再打开 KernelSU。',
+                    style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 6),
+                const Text('软重启无效时，再用右上角的「重启」（正常重启；重启后需要重新运行本工具）。',
+                    style: TextStyle(fontSize: 11, color: Colors.white54)),
+                const SizedBox(height: 6),
+              ],
               const Text('屏幕常亮 / 关 WiFi·蓝牙 等选项的影响已自动恢复原状。',
                   style: TextStyle(fontSize: 11, color: Color(0xFF4CAF80))),
               const SizedBox(height: 12),
@@ -1229,6 +1268,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  // ── 路线：64560（原 8 阶段）/ 98260（ONE_SHOT 一发全链，独立路线）──
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('路线', style: TextStyle(fontSize: 14)),
+                    subtitle: Text(
+                        chain.route == ChainRoute.c98260
+                            ? '${ChainRoute.c98260.cve}：ONE_SHOT 一发全链（uid0+enforce=0+cap16 → 当场 slide/kopatch → '
+                                'finit(KernelSU) → ksud → su）。固定参数：ATTEMPTS=30 / MR_TIMEOUT=1800 / '
+                                'PURITY_MIN=0；要求干净 boot（Enforcing、load ≤ 25、无 kernelsu）'
+                            : '${ChainRoute.c64560.cve}：原 8 阶段链（permissive → 候选 cred → 零写 cap_bset → '
+                                '指针写 cap_effective → 模块 → KSU → su）',
+                        style: const TextStyle(fontSize: 11)),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: SegmentedButton<ChainRoute>(
+                      style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      segments: const [
+                        ButtonSegment(
+                            value: ChainRoute.c64560, label: Text('64560')),
+                        ButtonSegment(
+                            value: ChainRoute.c98260, label: Text('98260')),
+                      ],
+                      selected: {chain.route},
+                      onSelectionChanged: chain.running
+                          ? null
+                          : (sel) async {
+                              await chain.setOptions(route: sel.first);
+                              if (ctx2.mounted) setSt(() {});
+                            },
+                    ),
+                  ),
                   SwitchListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
@@ -1303,35 +1378,82 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       if (ctx2.mounted) setSt(() {});
                     },
                   ),
-                  ListTile(
+                  if (chain.route == ChainRoute.c64560) ...[
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title:
+                          const Text('参数集（PRE_PIPES）', style: TextStyle(fontSize: 14)),
+                      subtitle: Text(
+                          chain.optParamSet == ParamSet.classic
+                              ? 'classic = v1.0.16 参数：PRE_PIPES=20000，预建管道占满 64MB 预算，'
+                                  '512KB 载体必然 EPERM，落位约 62%'
+                              : 'modern = 新版参数：PRE_PIPES=512，512KB 管道载体生效，'
+                                  '落位约 80%（真机 A/B 各 26 发）',
+                          style: const TextStyle(fontSize: 11)),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: SegmentedButton<ParamSet>(
+                        style: const ButtonStyle(
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        segments: const [
+                          ButtonSegment(value: ParamSet.modern, label: Text('modern')),
+                          ButtonSegment(value: ParamSet.classic, label: Text('classic')),
+                        ],
+                        selected: {chain.optParamSet},
+                        onSelectionChanged: (sel) async {
+                          await chain.setOptions(paramSet: sel.first);
+                          if (ctx2.mounted) setSt(() {});
+                        },
+                      ),
+                    ),
+                  ] else
+                    const ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('98260 参数（固定）', style: TextStyle(fontSize: 14)),
+                      subtitle: Text(
+                          'ATTEMPTS=30 · MR_TIMEOUT=1800 · STOP_ON_KSU=1 · ONE_SHOT=1 · CHAIN_CAP=0 · '
+                          'PURITY_MIN=0（关看门狗，§176）· FINIT_KO=/data/local/tmp/rk/module.ko',
+                          style: TextStyle(fontSize: 11)),
+                    ),
+                  // ── KSU 开关（最终定稿只留两枚）：① 「加载 KernelSU」总开关 ② 「启用 su」──
+                  // 其余 KSU 初始化步骤 / 其它 feature 不单独做开关（一套全跑）。
+                  SwitchListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('参数集（PRE_PIPES）', style: TextStyle(fontSize: 14)),
-                    subtitle: Text(
-                        chain.optParamSet == ParamSet.classic
-                            ? 'classic = v1.0.16 参数：PRE_PIPES=20000，预建管道占满 64MB 预算，'
-                                '512KB 载体必然 EPERM，落位约 62%'
-                            : 'modern = 新版参数：PRE_PIPES=512，512KB 管道载体生效，'
-                                '落位约 80%（真机 A/B 各 26 发）',
-                        style: const TextStyle(fontSize: 11)),
+                    value: chain.optKsuEnable,
+                    title: const Text('加载 KernelSU',
+                        style: TextStyle(fontSize: 14)),
+                    subtitle: const Text(
+                        '98260 路线。默认开：照旧加载 KernelSU（kopatch → finit(KernelSU) → '
+                        'ksud 初始化 → su）。关：跳过整个 KSU 段，只做 ONE_SHOT 的 uid0 + enforce=0 + cap16'
+                        '（KSU/su 阶段显示 skipped；成功状态「已越狱（uid0）」）。'
+                        'env：关时下发 KSU_ENABLE=0',
+                        style: TextStyle(fontSize: 11)),
+                    onChanged: (v) async {
+                      await chain.setOptions(ksuEnable: v);
+                      if (ctx2.mounted) setSt(() {});
+                    },
                   ),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: SegmentedButton<ParamSet>(
-                      style: const ButtonStyle(
-                        visualDensity: VisualDensity.compact,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      segments: const [
-                        ButtonSegment(value: ParamSet.modern, label: Text('modern')),
-                        ButtonSegment(value: ParamSet.classic, label: Text('classic')),
-                      ],
-                      selected: {chain.optParamSet},
-                      onSelectionChanged: (sel) async {
-                        await chain.setOptions(paramSet: sel.first);
-                        if (ctx2.mounted) setSt(() {});
-                      },
-                    ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: chain.optSuEnable,
+                    title: const Text('启用 su（su_compat）',
+                        style: TextStyle(fontSize: 14)),
+                    subtitle: const Text(
+                        '98260 路线。默认开。关：KernelSU 模块照常加载、其余 KSU 初始化照跑，'
+                        '但不启用 sucompat、不做 su 验证（成功状态「已越狱 + KSU 模块已加载（未启用 su）」）。'
+                        'env：关时下发 SU_ENABLE=0（并 ksud feature set su_compat 0）',
+                        style: TextStyle(fontSize: 11)),
+                    onChanged: (v) async {
+                      await chain.setOptions(suEnable: v);
+                      if (ctx2.mounted) setSt(() {});
+                    },
                   ),
                   // 和上面的开关一样：标题 + 说明在左，控件在右（同一行）。
                   // 原来是 4 个挤一排的 SegmentedButton，既占整行又挤。

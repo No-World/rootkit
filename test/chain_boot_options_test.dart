@@ -28,7 +28,8 @@ void main() {
     await c.detectStatus();
     expect(c.health, isNotEmpty); // E/G/K/A/S 写进来了
     expect(c.devState, isNotEmpty);
-    expect(c.stages.length, StageId.values.length);
+    // 本分支 StageId 含 98260 专属阶段（uaf/cap16），所以按当前路线的阶段表比
+    expect(c.stages.length, routeStages[c.route]!.length);
     expect(c.stages.every((s) => s.status == StageStatus.pending), isTrue);
   });
 

@@ -1,3 +1,7 @@
 # KernelSU GPL source: keep LF so kernel build scripts work on Linux.
 third_party/kernelsu/** text eol=lf
 assets/third_party/kernelsu/** text eol=lf
+
+# 98260 设备侧 runner / 文本资产：保持 LF（设备 sh / kopatch 不吃 CRLF）
+assets/98260/rk98260_run.sh text eol=lf
+assets/98260/syms_61258.txt text eol=lf
