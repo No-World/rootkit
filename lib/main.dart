@@ -1337,32 +1337,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       },
                     ),
                   ),
+                  // 和上面的开关一样：标题 + 说明在左，控件在右（同一行）。
+                  // 原来是 4 个挤一排的 SegmentedButton，既占整行又挤。
                   ListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     title: const Text('温度闸强度', style: TextStyle(fontSize: 14)),
                     subtitle: Text(chain.optTempGate.desc,
                         style: const TextStyle(fontSize: 11)),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    // 下拉框（原来 4 个 SegmentedButton 挤在一排）；选项仍是这 4 个，
-                    // 选中档的完整说明在上面那颗 ListTile 的 subtitle 里显示。
-                    child: DropdownButtonFormField<TempGate>(
+                    trailing: DropdownButton<TempGate>(
                       value: chain.optTempGate,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        contentPadding:
-                            EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        border: OutlineInputBorder(),
-                      ),
+                      isDense: true,
+                      underline: const SizedBox.shrink(),
+                      borderRadius: BorderRadius.circular(8),
+                      style: const TextStyle(fontSize: 13),
                       items: [
                         for (final g in TempGate.values)
                           DropdownMenuItem<TempGate>(
                             value: g,
-                            child: Text(g.title,
-                                style: const TextStyle(fontSize: 12.5)),
+                            child: Text(g.title),
                           ),
                       ],
                       onChanged: (g) async {
