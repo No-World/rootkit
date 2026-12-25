@@ -1,5 +1,32 @@
 # 变更记录
 
+## 未发布 — 2026-12-25 — 64560 延迟 panic 修复（issue #14：mode3 哑节点终止链 `P645_PTRW_TERM`）
+
+- **issue #14「命中后 5–9 分钟必炸」已修**：`exploit_64560_arw.c` mode 3 的指针写（phase2 cap_effective）
+  原来把值节点挂 `cred+0x40`（别人内存）—— 收尸 `cleanup_timerqueue()` 的 `rb_next(node)` 停在 C
+  （`*(C+0x10)=cap_ambient=0`）⇒ 第二轮擦的是 cred 内存（`tmp=0`/`child=cap_bset=0` ⇒
+  `rebalance=parent` 进 `____rb_erase_color`，乱读乱写 + `head->rb_leftmost` 残留）⇒ 5–9 分钟后 panic。
+  **修法**：新开关 `P645_PTRW_TERM`（默认 1；`=0` 一行回滚）—— 把值节点改成 **同一 cred 的全零 cap 区**
+  （`C = parent-8 = cred+0x30`：`C+8=cap_permitted=0`、`C+0x10=cap_effective=0` 且正好是写目标）当哑节点：
+  `rb_next` 停在 C → 擦 #1 写 `cap_effective=C` / `cap_inheritable=P`（child≠0 ⇒ rebalance=NULL）→
+  擦 #2 时 `C->rb_left` 已自指 ⇒ 走「只有左子」分支（rebalance=NULL，写保住）→ `rb_next(C)` 父链 walk
+  到 `cap_permitted=0` 得 NULL ⇒ **`leftmost=NULL`**，收尸循环收尾。
+  只认老配方形状（`g_mode==3 && child==parent+8`）；`P645_MODE=4` 零写与 ring/ARW 路线**一行不动**。
+  日志：`ptrw_term try parent=… -> child=…`、`fake_node … ptrw_term=<0|1>`。
+- **真机验证（2026-12-25，MLY-AN00 / 6.12.58，boot `518c59a1…`）**：phase2 **try0 直接命中**
+  ——`ptrw_term try parent=0xffffff882935bc38 -> child=0xffffff882935bc30`；
+  `CAPEFF_OK idx=6 CapEff=ffffff882935bc30 CapPrm=0000000000000000 uid=2000 fsuid=2000`（落点与推导逐字一致：
+  `cap_effective=cred+0x30`、`cap_permitted` 未动）→ `AFTER_MOD uid=0 euid=0 CapEff=ffffffffffffffff` /
+  `ROOT_OK idx=6 pid=11582` / `/sys/module/pwn4` → KSU：`PATCH_RC=0` `LOAD_RC=0` `KSU_MODS=1` →
+  `su -c id` = `uid=0(root) … u:r:ksu:s0`，`getenforce`=Enforcing；**观测 30 分钟 `boot_id` 未变、
+  `uptime` 连续**（无延迟 panic）。详见 `docs/05-64560-align.md` §8。
+  （另：本轮也撞到一次历史已知的 shot panic：attempt#1 的 phase1 mode4 在 `v8_reaping` 崩
+  `sreason=null_pointer` = **回收没抢到页**，与本 PR 无关，属 `docs/04-benchmark.md` 的 ~19%/shot 面。）
+- **资产重编**：`assets/x645`（md5 `45dcf4e9…`，872232B / `x645.gz` `40e91c83…`）
+  （WSL `aarch64-linux-gnu-gcc 11.4.0 -O2 -static -pthread`；先核过：旧源码重编 == 旧资产 `ef383fe2…` 逐字节一致）。
+  `test/payload_assets_test.dart` 新增 3 个锚点拦截「源码改了、assets 还是旧构建」：
+  `P645_PTRW_TERM` / `ptrw_term %s parent=%#llx -> child=%#llx` / `ptrw_term=`。
+
 ## 未发布 — 2026-12-25 — CVE-2026-98260 独立路线（ONE_SHOT 一发全链，可在选项切换）
 
 - **§177：98260 线改名 + 全自研 + KSU 用户态收尾开关（2026-12-25 晚）**：

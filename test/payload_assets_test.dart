@@ -27,6 +27,21 @@ void main() {
     expect(s.contains('stage_done st='), isTrue);
   });
 
+  test('x645 含 issue #14 的哑节点终止链（P645_PTRW_TERM / ptrw_term）', () {
+    // 命中后 5–9 分钟延迟 panic 的修法：mode3 的值节点不再挂在别人内存
+    // （cred+0x40 = cap_effective）上，而是挂同一 cred 的全零 cap 区（parent-8 = cred+0x30）
+    // 当哑节点，让 cleanup_timerqueue 的 rb_next 停在 C、第二轮擦除后 leftmost=NULL。
+    // 载荷源码在仓库外（../cve-2026-64560/exploit_64560_arw.c），这里只拦「源码改了、
+    // assets 还是旧构建」：这几个串只有带 #14 修复的构建才有。
+    final s = _payloadStrings('assets/x645.gz');
+    expect(s.contains('P645_PTRW_TERM'), isTrue,
+        reason: 'x645 还没编进 #14 的哑节点终止链：重跑 scripts/prepare_assets.sh');
+    expect(s.contains('ptrw_term %s parent=%#llx -> child=%#llx'), isTrue,
+        reason: 'x645 里没有 ptrw_term 的生效日志（回滚开关被误删？）');
+    expect(s.contains('ptrw_term='), isTrue,
+        reason: 'fake_node 那行日志应带 ptrw_term=<0|1>，方便真机一眼看出开了没');
+  });
+
   test('ksupatch 是 P1-10 之后的构建（vermagic 改写 / SHN_XINDEX / --release）', () {
     final s = _payloadStrings('assets/ksupatch.gz');
     expect(s.contains('xindex_repaired='), isTrue,
