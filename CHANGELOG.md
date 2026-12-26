@@ -65,6 +65,16 @@
   `shell_su_adb_only` = 0 `Forced: by boot config`；真机发现并修复：GitHub API 漏 `/tags/`（404）与建议卡不刷新；
   详见 `docs/07-ksu-332-adaptation.md` §13.2。
 
+- **修复：日志面板气泡判断 / 实时响应（两态气泡：灰「回到底部 ↓」/ 绿「新日志 ↓」）**：原来只要不在底部
+  就一直显示「新日志 ↓」气泡（并没有判断是否真有新日志到达），而且 `_logFollow` 只在 chain 通知时更新、
+  滚轮动了不更新（离开底部显示慢、回到底部消失慢）。现在不在底部始终显示气泡，分两态：只是上翻、没有
+  新日志 ⇒ 灰「回到底部 ↓」；离开底部之后有新日志到达 ⇒ 用原来的绿「新日志 ↓」气泡。点气泡（两种状态
+  一样）滚到底、恢复自动跟随并清未读；用户手动滚回底部也恢复跟随并清标记。新增 `ScrollController` 监听：
+  每次滚动实时用 `logIsAtBottom` 更新，离开底部立刻显示、回到底部立刻隐藏，仅在可见状态变化时 `setState`
+  （`LogFollowState.onScroll` 返回是否变化）；`_pendingFollowJump` 防止新日志撑高内容时被误判成上翻。
+  贴底 ⇒ 新日志自动跟随、上翻 ⇒ 停住不动的终端式行为不变。补单测 `test/log_scroll_test.dart`（`LogFollowState`
+  的到底 / 离开 / 无新日志灰态 / 有新日志绿态 / 滚回底部 / 点气泡 / 基准更新等 13 条）；`flutter test` 全绿、
+  `flutter analyze` 无 error。
 - **修复：98260 路线没有过温度闸；温度闸改为两条路线共用的统一预检**：`_cooldownGate()` 移到共享的
   `_preflight()` 末尾调用一次（env 预检，两条路线都会走到，与 `requireManager` 无关），**预检通过后才开始跑链**；
   删掉链内调用（`_run98260Chain` 以及 64560 的 `_run64560Permissive` / `_run64560Phase1` / `_run64560Phase2`，

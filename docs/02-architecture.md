@@ -35,7 +35,7 @@ UI 文件划分（`lib/`，`main.dart` 只剩 `RootKitApp` + `HomePage` 骨架�
 | `update_controller.dart` | 更新检查的状态 + 逻辑（ChangeNotifier；`updater.dart` 只保留 GitHub API 请求 / 解析） |
 | `ui/header.dart` | 头部状态卡 / 健康条（`healthRow` / `chip`）/ 建议卡 |
 | `ui/home_app_bar.dart` | AppBar：主页 / 选项 / 重启菜单 / Shizuku 授权 |
-| `ui/log_panel.dart` | 日志卡 + 全屏日志 + 历史日志 + 「新日志 ↓」+ `logIsAtBottom` / `copyLogs` |
+| `ui/log_panel.dart` | 日志卡 + 全屏日志 + 历史日志 + 两态气泡（灰「回到底部 ↓」/ 绿「新日志 ↓」）+ `logIsAtBottom` / `LogFollowState` / `copyLogs` |
 | `ui/settings_sheet.dart` | 选项页（含 KernelSU LKM 模板：状态/来源/清除/上传/从 GitHub 获取） |
 | `ui/bottom_bar.dart` | 开始越狱 / 停止 / KernelSU 三个按钮（LKM 未就绪时显示原因、点击弹获取弹窗） |
 | `ui/app_links.dart` | GitHub 链接（主页 / third_party 合规材料） |
