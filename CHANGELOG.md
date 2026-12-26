@@ -1,6 +1,36 @@
 # 变更记录
 
-## 未发布 — 2026-12-25 — 64560 延迟 panic 修复（issue #14：mode3 哑节点终止链 `P645_PTRW_TERM`）
+## v1.1.0 — 2026-12-26 — CVE-2026-98260 独立路线 · 64560 优化与延迟 panic 修复 · 日志与设置页改进
+
+- **★ 新增：CVE-2026-98260 独立路线（`选项 → 路线` 可切 64560 / 98260）**（#17）：
+  ONE_SHOT 一发全链 —— 一次 UAF → `uid0 + enforce=0 + cap16` → 当场 slide → 自研 `rk98260_kopatch`
+  给 KSU 模板打补丁 → `finit(KernelSU)` → `ksud` 子命令一套（install / feature / post-fs-data /
+  services / boot-completed / sepolicy / resetprop / initrc）→ `su` 验证。
+  路线资产 9 件全自研（`rk98260` / `rk98260_run.sh` / `rk98260_kopatch` / `tiny` / `module.ko` /
+  `ksu-template.ko` / `syms_61258.txt` / `ksud_kernelsu.manager` / `libadbroot.so`，不再依赖第三方链代码）；
+  两枚开关「加载 KernelSU」（`KSU_ENABLE`）与「启用 su」（`SU_ENABLE`）；不自动跳 KernelSU 管理器。
+  真机 5/5 个 boot 全链成功（attempt 1/30），`su -c id` → `uid=0(root) context=u:r:ksu:s0`。
+- **新增：64560 载荷优化（assets 重编：`x645` / `pc` / `ksupatch`）**（#16）：
+  落地判据 `is_landed_node`、mode4 `node+0x20=0`、drain `min_drain=4500`、pc bit16 口径
+  `((cred+0x40)>>16)&1`、ksupatch vermagic 改写 + SHN_XINDEX；真机全链验证通过。
+- **修复：64560 命中后 5–9 分钟延迟 panic（issue #14）**（#22）：
+  mode3 哑节点终止链 `P645_PTRW_TERM`（默认开，`=0` 可回滚）—— 值节点改挂同一 cred 的全零 cap 区
+  （`C=cred+0x30`）当哑节点，`rb_next` 停在 C、`leftmost=NULL` 收尾，不进 `____rb_erase_color`、
+  不解引用野指针；真机命中后观测 38 分钟无 panic（`boot_id` 不变、`uptime` 连续）。
+- **修复：冷启阶段停在 1/5**（#20）：选项读取异步导致的阶段竞态（`_optionsLoaded` 门控 /
+  `_stage` 空安全 / 读完选项重探）。
+- **改进：日志终端式自动滚动**（#20）：只有贴底才自动跟随，上翻停住并显示「新日志 ↓」按钮
+  （点回底部恢复跟随）。
+- **改进：设置页**（#19）：温度闸强度改下拉框（与开关同一行）；新增「启动时检查软件更新」开关；
+  更新弹窗新增「不再提醒」复选框；补回手动「检查更新」入口。
+- **改进：开跑前就绪度检测**（#15）：tracefs / 事件 / 内存就绪才开打（可整项关闭，最多等 60s 滑杆 0–180）；
+  温度闸补「关闭」档。
+- **重构：`lib/main.dart` 按职责拆分（2344→343 行）**（#21）：`update_controller` + `ui/*` +
+  `ui/dialogs/*`（纯搬运不改行为）。
+
+以下为各 PR 的详细记录（按合入时间倒序）：
+
+### 64560 延迟 panic 修复（issue #14：mode3 哑节点终止链 `P645_PTRW_TERM`）— 2026-12-25
 
 - **issue #14「命中后 5–9 分钟必炸」已修**：`exploit_64560_arw.c` mode 3 的指针写（phase2 cap_effective）
   原来把值节点挂 `cred+0x40`（别人内存）—— 收尸 `cleanup_timerqueue()` 的 `rb_next(node)` 停在 C
@@ -27,7 +57,7 @@
   `test/payload_assets_test.dart` 新增 3 个锚点拦截「源码改了、assets 还是旧构建」：
   `P645_PTRW_TERM` / `ptrw_term %s parent=%#llx -> child=%#llx` / `ptrw_term=`。
 
-## 未发布 — 2026-12-25 — CVE-2026-98260 独立路线（ONE_SHOT 一发全链，可在选项切换）
+### CVE-2026-98260 独立路线（ONE_SHOT 一发全链，可在选项切换）— 2026-12-25
 
 - **§177：98260 线改名 + 全自研 + KSU 用户态收尾开关（2026-12-25 晚）**：
   · 改名：`mr_clone.p5h`→`rk98260`（md5 `5d045302…`）、`cabB`→`rk98260_run.sh`、`ko_patch`→`rk98260_kopatch`
@@ -110,7 +140,7 @@
   详见 [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md) §7。
 - **未做**：`CAB_WATCHDOG=1` 的 foreign 对照（可选）；64560 路线整链回归（只做了 UI 切回检查；PR #16 的资产对齐另测）。
 
-## 未发布 — 2026-12-25 — 日志改成终端式自动滚动（贴底才跟随）；冷启探测等选项读完
+### 日志改成终端式自动滚动（贴底才跟随）；冷启探测等选项读完 — 2026-12-25
 
 - **日志改成终端式自动滚动**：`_onChange` 不再每次通知都 `jumpTo(maxScrollExtent)`，
   只在新日志到达前**已贴底**（`logIsAtBottom(pixels, max)`，阈 24px）时才跟随；
@@ -126,7 +156,7 @@
 - **新增单测** `test/log_scroll_test.dart`（`logIsAtBottom` 纯函数 6 条）+
   `test/chain_boot_options_test.dart`（选项未读时 `detectStatus()` 空操作 3 条）。
 
-## 未发布 — 2026-12-24 — 64560 优化合入（P1-9 / P1-11 / P1-10；assets 重编 + 真机验证）
+### 64560 优化合入（P1-9 / P1-11 / P1-10；assets 重编 + 真机验证）— 2026-12-24
 
 - **资产重编：把 64560 的离线优化真正合进 APK（之前只停在「源码 + `.new`」）**
   `assets/{x645,pc,ksupatch}` 之前都是十月的旧构建，而 lab 源码已经改了三处；
