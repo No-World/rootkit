@@ -69,7 +69,7 @@ class C98260Asset {
 /// | rk98260_kopatch | assets/98260/rk98260_kopatch.gz | 自研 kopatch：按当前 slide 打 KSU 模板（vermagic + SHN_ABS） |
 /// | tiny | assets/98260/tiny | EXEC_TARGET（336B 死循环 stub） |
 /// | module.ko | assets/module.ko | FINIT_KO（pwn4 模块） |
-/// | ksu-template.ko | assets/ksu_template.ko.gz | 官方 KSU v3.3.1 LKM 模板 |
+/// | ksu-template.ko | assets/ksu_template.ko.gz | 官方 KSU v3.3.2 LKM 模板 |
 /// | syms_61258.txt | assets/98260/syms_61258.txt | 符号 link 地址表（226 行） |
 /// | ksud_kernelsu.manager | assets/98260/ksud_kernelsu.manager.gz | ksud（子命令全套：install/feature/…/su） |
 /// | libadbroot.so | assets/98260/libadbroot.so.gz | KernelSU 的 libadbroot.so（ksud install --libadbroot 用） |
@@ -98,7 +98,7 @@ const String k98260EnvKsuEnable = 'KSU_ENABLE';
 /// `ksud feature set su_compat 0`（不启用 sucompat）；开（默认）时不下发。
 /// 注：§177 另有 `KSU_MODE`（默认 install；late-load 回旧行为）——本 App 不设（用默认）。
 /// `KSU_FORCE_FEATURES` 会拼进 finit params 的 `force_feature=…`；本 App 固定下发
-/// [kKsuForceFeatures]（3.3.1 的 `shell_su_adb_only:0`），语义与 64560 路线一致。
+/// [kKsuForceFeatures]（`shell_su_adb_only:0`，v3.3.1 起有、v3.3.2 保留），语义与 64560 路线一致。
 const String k98260EnvSuEnable = 'SU_ENABLE';
 
 /// KSU `force_feature` 列表的 env 键（rk98260 拼成 `allow_shell=1 force_feature=%s`）
@@ -203,7 +203,7 @@ Map<String, String> chain98260EnvMap({
       // 「启用 su」（§177 `SU_ENABLE`）关时下发 `SU_ENABLE=0`（rk98260 不做 su 验证 +
       // `ksud feature set su_compat 0`）；开时不下发。
       if (!p.suEnabled) k98260EnvSuEnable: '0',
-      // KernelSU v3.3.1 的 shell_su_adb_only：强制关掉，避免管理器打开它后
+      // KernelSU v3.3.1+ 的 shell_su_adb_only：强制关掉，避免管理器打开它后
       // 脱离 adbd 的 shell（rk98260/Shizuku 就是）调 su 被内核拒绝。
       k98260EnvKsuForceFeatures: kKsuForceFeatures,
     };

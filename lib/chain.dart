@@ -7,7 +7,9 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:crypto/crypto.dart' show md5;
 
+import 'ksu_version_gate.dart';
 import 'version.dart';
 
 import 'calib.dart';
@@ -192,7 +194,8 @@ class RootChain extends ChangeNotifier {
   bool ksuAppInstalled = false;                // APK 装了没（me.weishu.kernelsu）
   bool ksuDirReady = false;                    // /data/adb/ksu 是否已初始化（模块加载后才可能出现）
   String suPath = '';                          // su 实际所在路径（空 = 都没有）
-  String ksuAppVersion = '';                   // KernelSU 管理器版本（versionName）
+  String ksuAppVersion = '';                   // KernelSU 管理器版本（versionName，规范化后 x.y.z）
+  int? ksuAppVersionCode;                      // KernelSU 管理器 versionCode（读不到为 null）
   String lastResetType = '';                   // sys.resettype：上次关机/重启类型（abnormal:AP_S_PANIC 等）
   String devState = '';                        // 一句话设备现状（用于界面）
 
@@ -677,19 +680,20 @@ class RootChain extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 环境预检（② 一开始就跑）
+  /// 环境预检（两条链开跑前的第一道门）
   ///
-  /// 判据与后果：
-  /// - **没装 KernelSU 管理器** ⇒ 直接拦：`su` 由管理器释放到 `/data/adb/ksu/bin`，
-  ///   模块加载成功也不会有 su，跑到 ⑧ 必失败（浪费 3–6 分钟）。
-  /// - 管理器版本与模板不同 ⇒ 只警告（多数 3.3.x 兼容），但要在日志里看得见。
+  /// 判据与后果（**严格阻塞**）：
+  /// - **没装 KernelSU 管理器** ⇒ 直接拦：无法校验版本；`su` 由它释放。
+  /// - **管理器 versionName / versionCode 与模板不符**（或 dumpsys 读不到）⇒ 直接拦：
+  ///   本模板只支持 [kKsuManagerVersion] / [kKsuManagerVersionCode]（3.3.2 / 32767），
+  ///   64560 与 98260 两条链都走这道门（逻辑在 lib/ksu_version_gate.dart）。
   /// - `/data/adb/ksu` 不存在 ⇒ 只提示：它要等模块加载后、管理器被打开一次才会被创建。
-  /// [requireManager] 64560 路线必须装管理器（su 由它释放）；
-  /// 98260 路线（ksud 子命令自己装 su，§177）只警告、不拦。
-  Future<void> _preflight({bool requireManager = true}) async {
+  Future<void> _preflight() async {
     final r = await ShizukuShell.run(
         'echo APP=\$(pm list packages 2>/dev/null | grep -c me.weishu.kernelsu)'
-        '; echo VER=\$(dumpsys package me.weishu.kernelsu 2>/dev/null | sed -n "s/.*versionName=//p" | head -1)'
+        '; D=\$(dumpsys package me.weishu.kernelsu 2>/dev/null)'
+        '; echo VER=\$(echo "\$D" | sed -n "s/.*versionName=//p" | head -1)'
+        '; echo VCODE=\$(echo "\$D" | sed -n "s/.*versionCode=//p" | head -1)'
         '; echo DIR=\$(ls -d /data/adb/ksu 2>/dev/null | head -1)'
         '; echo SU=\$(command -v su 2>/dev/null)'
         '; echo SUM=\$(ls /data/adb/ksu/bin/su 2>/dev/null)');
@@ -698,16 +702,26 @@ class RootChain extends ChangeNotifier {
         (RegExp(r'^APP=(\d+)', multiLine: true).firstMatch(out)?.group(1) ??
                 '0') !=
             '0';
-    ksuAppVersion = _normVer(
-        RegExp(r'^VER=(\S+)', multiLine: true).firstMatch(out)?.group(1) ?? '');
+    final rawVer =
+        RegExp(r'^VER=(.*)$', multiLine: true).firstMatch(out)?.group(1)?.trim() ??
+            '';
+    final rawVcode = RegExp(r'^VCODE=(.*)$', multiLine: true)
+            .firstMatch(out)
+            ?.group(1)
+            ?.trim() ??
+        '';
+    ksuAppVersion = normalizeKsuVersionName(rawVer);
+    ksuAppVersionCode = parseKsuVersionCode(rawVcode);
     ksuDirReady = RegExp(r'^DIR=/', multiLine: true).hasMatch(out);
     suPath = RegExp(r'^SU=(\S+)', multiLine: true).firstMatch(out)?.group(1) ??
         RegExp(r'^SUM=(\S+)', multiLine: true).firstMatch(out)?.group(1) ??
         '';
 
-    final verTxt = ksuAppVersion.isEmpty ? '' : ' v$ksuAppVersion';
+    final verTxt = ksuAppVersion.isEmpty
+        ? ''
+        : ' v$ksuAppVersion${ksuAppVersionCode == null ? '' : '（$ksuAppVersionCode）'}';
     _log('[pre] KernelSU 管理器：'
-        '${ksuAppInstalled ? "已安装$verTxt（本模板对应 v$kKsuManagerVersion / $kKsuManagerVersionCode）" : "未安装（必需）"}');
+        '${ksuAppInstalled ? "已安装$verTxt（本模板只支持 v$kKsuManagerVersion / $kKsuManagerVersionCode）" : "未安装（必需）"}');
     _log('[pre] /data/adb/ksu：${ksuDirReady ? "已初始化" : "未初始化（正常：加载模块后本 App 会自己跑 libksud.so install 创建）"}');
     if (suPath.isEmpty) {
       // 有些实现里 su 已在 PATH 上（/system/bin/su 由 sucompat 提供），但 /data/adb/ksu/bin 没有
@@ -746,27 +760,26 @@ class RootChain extends ChangeNotifier {
     }
 
     if (!ksuAppInstalled) {
-      if (requireManager) {
-        _stage(StageId.env, StageStatus.failed, detail: '未安装 KernelSU 管理器');
-        lastError = '未安装 KernelSU 管理器（me.weishu.kernelsu）v$kKsuManagerVersion（$kKsuManagerVersionCode）。'
-            'su 由管理器释放，不装它整条链到 ⑧ 必失败：先装 KernelSU v$kKsuManagerVersion '
-            '并打开一次，再回到本页点开始。';
-        _log('[pre] ✗ 缺少 KernelSU 管理器 ⇒ 停止（否则 ⑧ 一定没有 su）');
-        _advice();
-        _stop = true;
-        return;
-      }
-      _log('[pre] ⚠ 未安装 KernelSU 管理器（me.weishu.kernelsu）v$kKsuManagerVersion（$kKsuManagerVersionCode）：'
-          '98260 链仍可跑（su 由 ksud 装到 /system/bin/su），'
-          '但越狱后要用面板管理权限请装它并打开一次');
-      suggestions
-          .add('未安装 KernelSU 管理器：98260 链能拿到 su，但管理器面板需要它（v$kKsuManagerVersion）');
+      _stage(StageId.env, StageStatus.failed, detail: '未安装 KernelSU 管理器');
+      lastError = '未安装 KernelSU 管理器（me.weishu.kernelsu）：本模板只支持 $kKsuSupportedLabel，'
+          '无法校验版本。su 由管理器释放，不装它整条链到 ⑧ 必失败：'
+          '先装 KernelSU v$kKsuManagerVersion（$kKsuManagerVersionCode）并打开一次，再回到本页点开始。';
+      _log('[pre] ✗ 缺少 KernelSU 管理器 ⇒ 停止（无法校验版本；本模板只支持 $kKsuSupportedLabel）');
+      _advice();
+      _stop = true;
+      return;
     }
-    if (ksuAppVersion.isNotEmpty && ksuAppVersion != kKsuManagerVersion) {
-      _log('[pre] ⚠ 管理器 v$ksuAppVersion ≠ 模板 v$kKsuManagerVersion（$kKsuManagerVersionCode）：'
-          '若 ⑦⑧ 异常，先换回 v$kKsuManagerVersion；v3.3.1 管理器按 UAPI 匹配，'
-          '其它 3.3.x 常也能用，但模板只对 v$kKsuManagerVersion 做过协议核对');
+    final vc =
+        checkKsuManagerVersion(versionNameRaw: rawVer, versionCodeRaw: rawVcode);
+    if (!vc.ok) {
+      _stage(StageId.env, StageStatus.failed, detail: 'KernelSU 管理器版本不匹配');
+      lastError = vc.detail;
+      _log('[pre] ✗ ${vc.detail}');
+      _advice();
+      _stop = true;
+      return;
     }
+    _log('[pre] ✓ KernelSU 管理器 ${vc.detail}');
     if (!ksuDirReady) {
       _log('[pre] 提示：su 是管理器在**检测到内核后**释放到 /data/adb/ksu/bin 的；'
           '加载完模块本 App 会自动拉起一次 KernelSU（不需要点它的"安装"——那是解锁后改 boot.img 的流程）');
@@ -1555,17 +1568,22 @@ class RootChain extends ChangeNotifier {
             _log('[env] 模块别名改写失败（改用内置常量）：$e');
           }
         }
-        // 资产已在位且大小一致 ⇒ 不重复写（慢链路下省时间；校准仍会跑）
+        // 资产已在位且 md5 一致 ⇒ 不重复写（慢链路下省时间；校准仍会跑）。
+        // ★ 只比大小不够：同大小不同内容（如 ml2 新旧构建都是 645760B）会被跳过，
+        //   设备上会一直留着旧二进制 ⇒ 改为比内容 md5。
+        final wantMd5 = md5.convert(bytes).toString();
         if (assetsReady) {
           final st = await ShizukuShell.run(
-              'wc -c < $workDir/${e.value} 2>/dev/null || echo 0');
+              'md5sum $workDir/${e.value} 2>/dev/null | cut -c1-32');
           final have =
-              int.tryParse(RegExp(r'\d+').firstMatch(st.out)?.group(0) ?? '') ??
-                  0;
-          if (have == bytes.length) {
+              RegExp(r'[0-9a-f]{32}').firstMatch(st.out)?.group(0) ?? '';
+          if (have == wantMd5) {
             _log(
-                '[env] ${e.value} 已存在（${(bytes.length / 1024).toStringAsFixed(0)}KB）跳过写入');
+                '[env] ${e.value} 已存在且 md5 一致（${(bytes.length / 1024).toStringAsFixed(0)}KB）跳过写入');
             continue;
+          }
+          if (have.isNotEmpty) {
+            _log('[env] ${e.value} 内容有变化（md5 $have → $wantMd5）⇒ 重写');
           }
         }
         final w = await ShizukuShell.run(
@@ -1638,9 +1656,10 @@ class RootChain extends ChangeNotifier {
         r' echo KSUAPP=$([ -n "$(pm path me.weishu.kernelsu 2>/dev/null)" ] && echo 1 || echo 0);'
         r' echo KSUDIR=$(ls -d /data/adb/ksu 2>/dev/null | head -1);'
         r' echo SUWHICH=$(command -v su 2>/dev/null || ls /data/adb/ksu/bin/su 2>/dev/null || echo);'
-        // dumpsys package 很重（binder + 枚举），只在还没拿到版本时查一次
-        r' echo KSUV=$([ -z "$KSUV_CACHE" ] && dumpsys package me.weishu.kernelsu 2>/dev/null'
-        r' | sed -n "s/.*versionName=//p" | head -1);'
+        // dumpsys package 很重（binder + 枚举），只在还没拿到版本时查一次；一次取 versionName + versionCode
+        r' KSU_DUMP=$([ -z "$KSUV_CACHE" ] && dumpsys package me.weishu.kernelsu 2>/dev/null);'
+        r' echo KSUV=$(echo "$KSU_DUMP" | sed -n "s/.*versionName=//p" | head -1);'
+        r' echo KSUVC=$(echo "$KSU_DUMP" | sed -n "s/.*versionCode=//p" | head -1);'
         r' echo RESET=$(getprop sys.resettype 2>/dev/null);'
         r' echo LASTB=$(getprop sys.boot.reason.last 2>/dev/null);');
     // ↓ 供 preflight 与界面使用
@@ -1654,8 +1673,11 @@ class RootChain extends ChangeNotifier {
             .firstMatch(r.out)
             ?.group(1) ??
         '';
-    ksuAppVersion = _normVer(
-        RegExp(r'^KSUV=(\S+)', multiLine: true).firstMatch(r.out)?.group(1) ??
+    ksuAppVersion = normalizeKsuVersionName(
+        RegExp(r'^KSUV=(.*)$', multiLine: true).firstMatch(r.out)?.group(1) ??
+            '');
+    ksuAppVersionCode = parseKsuVersionCode(
+        RegExp(r'^KSUVC=(.*)$', multiLine: true).firstMatch(r.out)?.group(1) ??
             '');
     lastResetType =
         RegExp(r'^RESET=(\S+)', multiLine: true).firstMatch(r.out)?.group(1) ?? '';
@@ -1747,9 +1769,13 @@ class RootChain extends ChangeNotifier {
       _loggedDevState = devState;
       _log('[status] $devState');
     }
-    if (ksuAppInstalled && ksuAppVersion.isNotEmpty && ksuAppVersion != kKsuManagerVersion) {
-      _log('[status] ⚠ KernelSU 管理器 v$ksuAppVersion 与本模板内核（v$kKsuManagerVersion / $kKsuManagerVersionCode）不同；'
-          '若 ⑦⑧ 异常，先换回 v$kKsuManagerVersion 再试');
+    if (ksuAppInstalled &&
+        (ksuAppVersion.isEmpty ||
+            ksuAppVersion != kKsuManagerVersion ||
+            (ksuAppVersionCode != null &&
+                ksuAppVersionCode != kKsuManagerVersionCode))) {
+      _log('[status] ⚠ KernelSU 管理器 v$ksuAppVersion（${ksuAppVersionCode ?? '?'}）≠ 模板 v$kKsuManagerVersion（$kKsuManagerVersionCode）：'
+          '预检会阻塞（本模板只支持 v$kKsuManagerVersion / $kKsuManagerVersionCode）');
     }
     final skipLine = skipReason.keys.map((k) => k.name).join("、");
     if (skipLine.isNotEmpty && skipLine != _loggedSkip) {
@@ -2079,7 +2105,7 @@ class RootChain extends ChangeNotifier {
     final asset = int.tryParse((health['A'] ?? '0').trim()) ?? 0;
     final hasSu = (health['S'] ?? '0').trim() == '1';
     final ksuAppText = ksuAppInstalled
-        ? 'KSU 管理器 ${ksuAppVersion.isEmpty ? "已装" : "v$ksuAppVersion"}'
+        ? 'KSU 管理器 ${ksuAppVersion.isEmpty ? "已装" : "v$ksuAppVersion${ksuAppVersionCode == null ? '' : '（$ksuAppVersionCode）'}"}'
         : 'KSU 管理器 未装';
     return [
       if (enf.isEmpty) 'SELinux=?' else 'SELinux=$enf',
@@ -2399,16 +2425,6 @@ class RootChain extends ChangeNotifier {
     _stage(StageId.root, StageStatus.failed, detail: '模块未加载');
     lastError = '模块未加载（看日志 FINIT errno）';
     _advice();
-  }
-
-  /// su 现在能不能用（KernelSU 的 su 是"虚拟"的：文件不存在也能被内核劫持）
-  /// KernelSU 版本号规范化
-  ///
-  /// 坑：Honor 的 `dumpsys package` 输出 `versionName=v3.3.1`（自带 v 前缀），
-  /// 直接拼 " v$ver" 就成了 `vv3.3.1`，还会让版本比较假报警。
-  static String _normVer(String raw) {
-    final m = RegExp(r'[vV]?(\d+(?:\.\d+)+)').firstMatch(raw.trim());
-    return m?.group(1) ?? raw.trim();
   }
 
   // ------------------------------------------------------------------ 温度直读
@@ -2805,7 +2821,7 @@ class RootChain extends ChangeNotifier {
     //  · kernel/runtime/ksud.h:6 `KSUD_PATH "/data/adb/ksud"`。
     //  · 管理器的 install()（ui/util/KsuCli.kt）只是执行
     //    `<nativeLibDir>/libksud.so install --libadbroot <libadbroot.so> --data-path <deviceProtectedDataDir>`
-    //    （v3.3.1 仍是这条，参数未变），
+    //    （v3.3.2 仍是这条，参数未变），
     //    而 userspace/ksud/src/utils.rs::install() 就是把自己拷到 /data/adb/ksud + 解出 assets + 建软链。
     //  ⇒ 我们已经有 root（⑥ 的自制模块），可以自己把这一步做掉，**不需要解锁 BL、不需要刷 boot.img**。
     if (await _ksuSuReady() == false) {
@@ -2925,6 +2941,35 @@ class RootChain extends ChangeNotifier {
     _advice();
   }
 
+  /// 加载后核对**内核侧** KernelSU 版本/协议（`ksud debug info`；GET_INFO ioctl 的
+  /// perm_check 是 always_allow，见 kernel/supercall/dispatch.c）。
+  ///
+  /// 先直接以 shell 执行（98260 的 ksud 在 /data/local/tmp 下可直接跑；64560 的
+  /// /data/adb/ksud 通常 shell 进不去）；输出不可解析且给了 [suPath] 时再走 `su -c`。
+  /// 不符/读不到都判失败并写 [lastError]。
+  Future<bool> _verifyKsuKernel({required String ksudPath, String? suPath}) async {
+    final inner = '$ksudPath debug info 2>&1';
+    var out = (await ShizukuShell.run(inner)).out.trim();
+    var chk = checkKsuKernelInfo(out);
+    if (!chk.ok && suPath != null && suPath.isNotEmpty) {
+      final out2 =
+          (await ShizukuShell.run('$suPath -c ${_shq(inner)}')).out.trim();
+      final chk2 = checkKsuKernelInfo(out2);
+      if ((chk.version == null && chk.uapiVersion == null) || chk2.ok) {
+        out = out2;
+        chk = chk2;
+      }
+    }
+    _log('[ksu] 内核侧核对（$ksudPath debug info）：${out.isEmpty ? '(空)' : out.replaceAll('\n', ' · ')}');
+    if (!chk.ok) {
+      lastError = chk.detail;
+      _log('[ksu] ✗ ${chk.detail}');
+      return false;
+    }
+    _log('[ksu] ✓ ${chk.detail}');
+    return true;
+  }
+
   Future<void> _runVerify() async {
     _stage(StageId.verify, StageStatus.running, detail: 'su 验证…');
     phase = '验证 su';
@@ -2952,6 +2997,14 @@ class RootChain extends ChangeNotifier {
       }
     }
     if (hitLine != null) {
+      _log('[verify] su 可用（$hitPath）：$hitLine ⇒ 核对内核侧 KSU 版本/协议…');
+      if (!await _verifyKsuKernel(
+          ksudPath: '/data/adb/ksud', suPath: hitPath)) {
+        _stage(StageId.verify, StageStatus.failed,
+            detail: '内核侧 KSU 版本/协议核对失败');
+        _advice();
+        return;
+      }
       _stage(StageId.verify, StageStatus.ok,
           detail: 'su 可用（$hitPath）· $hitLine');
       success = true;
@@ -2988,7 +3041,7 @@ class RootChain extends ChangeNotifier {
       why = 'su 不存在且 kernelsu 模块不在 /proc/modules ⇒ ⑦ 其实没成功，重跑 ⑦';
     } else {
       why = 'su 不存在（模块在、管理器在）：看日志 [diag-root:verify-fail] 的 dmesg KSU 行。'
-          '若管理器 v3.3.1 开了「限制 Shell 仅可通过 ADB 获取 Root」(shell_su_adb_only)，'
+          '若管理器 v$kKsuManagerVersion 开了「限制 Shell 仅可通过 ADB 获取 Root」(shell_su_adb_only)，'
           'Shizuku 是脱离 adbd 的 shell 进程会被内核拒绝 ⇒ 关掉该开关再重跑'
           '（⑥ 回退路径会自动用 force_feature 把它强制关掉）';
     }
@@ -3045,7 +3098,7 @@ class RootChain extends ChangeNotifier {
     _log('[98260] Shizuku OK, boot_id=$bootId');
 
     _stage(StageId.env, StageStatus.running, detail: '预检（管理器 / 内核 / 干净 boot）…');
-    await _preflight(requireManager: false);
+    await _preflight();
     if (_stop) return;
 
     final kr = await ShizukuShell.run('uname -r; getenforce; '
@@ -3102,16 +3155,16 @@ class RootChain extends ChangeNotifier {
       lastError = '98260 资产目录不可写：$workDir';
       return false;
     }
-    // 现有文件大小（一次 shell；用来跳过重复写入，免得每次 7MB）
+    // 现有文件 md5（一次 shell；用来跳过重复写入，免得每次 7MB）。
+    // ★ 只比大小不够：同大小不同内容（如 ml2 新旧构建都是 645760B）会被跳过。
     final paths = k98260Assets.map((a) => a.path).join(' ');
     final sz = await ShizukuShell.run(
-        'for f in $paths; do echo "\$f=\$(wc -c < \$f 2>/dev/null || echo 0)"; done');
-    final have = <String, int>{};
+        'for f in $paths; do echo "\$f=\$(md5sum \$f 2>/dev/null | cut -c1-32)"; done');
+    final have = <String, String>{};
     for (final line in sz.out.split('\n')) {
       final i = line.lastIndexOf('=');
       if (i <= 0) continue;
-      have[line.substring(0, i).trim()] =
-          int.tryParse(line.substring(i + 1).trim()) ?? 0;
+      have[line.substring(0, i).trim()] = line.substring(i + 1).trim();
     }
     for (final a in k98260Assets) {
       if (_stop) return false;
@@ -3122,9 +3175,14 @@ class RootChain extends ChangeNotifier {
         if (a.gz) bytes = Uint8List.fromList(gzip.decode(bytes));
         if (a.uniqueModuleName) bytes = _uniqueModuleName(bytes);
         final kb = (bytes.length / 1024).toStringAsFixed(0);
-        if ((have[a.path] ?? 0) == bytes.length) {
-          _log('[98260] $name 已存在（${kb}KB）跳过写入');
+        final wantMd5 = md5.convert(bytes).toString();
+        final haveMd5 = have[a.path] ?? '';
+        if (haveMd5 == wantMd5) {
+          _log('[98260] $name 已存在且 md5 一致（${kb}KB）跳过写入');
           continue;
+        }
+        if (haveMd5.isNotEmpty) {
+          _log('[98260] $name 内容有变化（md5 $haveMd5 → $wantMd5）⇒ 重写');
         }
         final w = await ShizukuShell.run(
           'cat > ${a.path} && chmod 755 ${a.path} && '
@@ -3330,12 +3388,19 @@ class RootChain extends ChangeNotifier {
             detail: '未启用（已关「启用 su」）');
       }
       if (rep.cap16Count > 0 && ksuLoaded) {
-        success = true;
-        phase = '已越狱 + KSU 模块已加载（未启用 su）';
-        lastError = null;
-        _log('[98260] ★ 已越狱 + KSU 模块已加载（未启用 su）：kernelsu Live；'
-            '「启用 su」关 ⇒ 不启用 sucompat / 不做 su 验证');
-        await cleanupAfterSuccess();
+        final kOk = await _verifyKsuKernel(
+            ksudPath: k98260Ksud, suPath: rep.success ? 'su' : null);
+        if (!kOk) {
+          _stage(StageId.verify, StageStatus.failed,
+              detail: '内核侧 KSU 版本/协议核对失败');
+        } else {
+          success = true;
+          phase = '已越狱 + KSU 模块已加载（未启用 su）';
+          lastError = null;
+          _log('[98260] ★ 已越狱 + KSU 模块已加载（未启用 su）：kernelsu Live；'
+              '「启用 su」关 ⇒ 不启用 sucompat / 不做 su 验证');
+          await cleanupAfterSuccess();
+        }
       } else {
         lastError =
             rep.cap16Count > 0 ? _ksuFailDetail98260(rep) : _failDetail98260(rep);
@@ -3346,15 +3411,21 @@ class RootChain extends ChangeNotifier {
         }
       }
     } else if (rep.success) {
-      _stage(StageId.verify, StageStatus.ok,
-          detail: rep.ksu.suIdLine.isNotEmpty
-              ? rep.ksu.suIdLine
-              : 'su -c id = uid=0(root) context=u:r:ksu:s0');
-      success = true;
-      phase = '越狱成功';
-      lastError = null;
-      _log('[98260] ★ 全链成功：${rep.ksu.suIdLine}');
-      await cleanupAfterSuccess();
+      final kOk = await _verifyKsuKernel(ksudPath: k98260Ksud, suPath: 'su');
+      if (!kOk) {
+        _stage(StageId.verify, StageStatus.failed,
+            detail: '内核侧 KSU 版本/协议核对失败');
+      } else {
+        _stage(StageId.verify, StageStatus.ok,
+            detail: rep.ksu.suIdLine.isNotEmpty
+                ? rep.ksu.suIdLine
+                : 'su -c id = uid=0(root) context=u:r:ksu:s0');
+        success = true;
+        phase = '越狱成功';
+        lastError = null;
+        _log('[98260] ★ 全链成功：${rep.ksu.suIdLine}');
+        await cleanupAfterSuccess();
+      }
     } else {
       if (rep.cap16Count > 0) {
         // rk98260 的 su 自检可能没跑到/时序不对：自己再试一次（此时已无竞态窗口）
@@ -3402,6 +3473,14 @@ class RootChain extends ChangeNotifier {
       }
     }
     if (hitLine != null) {
+      _log('[98260 verify] su 可用（$hitPath）：$hitLine ⇒ 核对内核侧 KSU 版本/协议…');
+      if (!await _verifyKsuKernel(ksudPath: k98260Ksud, suPath: hitPath)) {
+        _stage(StageId.verify, StageStatus.failed,
+            detail: '内核侧 KSU 版本/协议核对失败');
+        _advice();
+        notifyListeners();
+        return;
+      }
       _stage(StageId.verify, StageStatus.ok, detail: 'su 可用（$hitPath）· $hitLine');
       success = true;
       phase = '越狱成功';

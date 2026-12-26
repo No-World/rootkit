@@ -1,9 +1,11 @@
 # GPL-2.0 源码提供承诺
 
-本仓库 / APK 分发的 `assets/ksu_template.ko` 是 KernelSU v3.3.1 的官方 LKM，
-按 **GNU General Public License v2.0** 分发。对应源码已经包含在本仓库：
+本仓库 / APK 分发的 `assets/ksu_template.ko` 是 KernelSU v3.3.2 的官方 LKM，
+`assets/98260/ksud_kernelsu.manager.gz`（ksud / libksud.so）与 `assets/98260/libadbroot.so.gz`
+是同一 v3.3.2 release 的管理器 APK 里的文件，均按 **GNU General Public License v2.0** 分发。
+对应源码已经包含在本仓库：
 
-- `third_party/kernelsu/source/kernel/` —— 完整 LKM 源码
+- `third_party/kernelsu/source/kernel/` —— 完整 LKM 源码（tag `v3.3.2`，commit `fdd2012b…`）
 - `third_party/kernelsu/COPYING` —— GPL-2.0 全文
 - `third_party/kernelsu/NOTICE` —— 来源、版本、哈希、修改说明
 

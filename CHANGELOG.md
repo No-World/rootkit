@@ -1,42 +1,48 @@
 # 变更记录
 
-## 未发布 — KernelSU v3.3.1（32680）装载对齐（`shell_su_adb_only`）
+## 未发布 — KernelSU v3.3.2（32767）适配 + 版本硬校验 + 资产 md5 比对
 
-- **★ ⑥ 加载参数对齐 KernelSU v3.3.1：`allow_shell=1 force_feature=shell_su_adb_only:0`**：
-  v3.3.1（#3882）新增 feature `shell_su_adb_only`（内核默认关、管理器设置可开）——打开后 uid 2000 调 `su`
-  还要能沿 `real_parent` 追溯到 adbd 或 ksu 域祖先；Shizuku 是「从 adb shell 启动后脱离 adbd」的守护进程，
-  会被拦死（⑧ su 失败）。本仓库 `allow_shell=1` 本来就是给 shell 授 root，故加载时用 v3.3.1 的
-  `force_feature`（#3878）强制把它关掉（管理器/ksud 侧显示 forced，`SET_FEATURE` 返 `-EPERM`）。
-  · 64560 回退路径：`./ml2 ksu_run.ko "$kKsuLoadUargs"`（整串带空格作单一 argv）；
-  · 98260 路线：env 固定下发 `KSU_FORCE_FEATURES=shell_su_adb_only:0`（rk98260 拼进 finit params）；
-  · **不加 `force_feature=adb_root:1`**：它是空操作（旧 ml2 只取 argv[2]，argv[3] 丢弃）且 `adb_root`
-    是「adb root」开关、与 ⑥⑦⑧ 无关，还会锁死管理器开关（结论同 `docs/05-64560-align.md` §3）。
-- **`ml2`（`third_party/kernelsu/tools/modload.c`）修多参数被丢**：旧版只把 `argv[2]` 当 finit uargs
-  ⇒ 多个参数静默丢弃；现在把所有额外 argv 按空格拼成一个 uargs（只给一个参数 / 带引号整体写法都等价）。
-  用 WSL `aarch64-linux-gnu-gcc -O2 -static` 重编并 `gzip -9 -n`：`assets/ml2.gz` md5
-  `57af510a95712c3e9dd27283611f69c2`（未压缩 `046311e07d9524b0fcd40a8cd7169ff5`）；
-  `scripts/prepare_assets.sh` 的 ml2 改为从仓库内 `third_party/kernelsu/tools/modload.c` 编译。
-- **离线核对（KSU v3.3.1 / 32680）**：模板 `assets/ksu_template.ko` 与官方逐字节一致
-  （SHA256 `7e25d684…`、225 个具名 UND；host 用离线表跑 `ksupatch` = 225/225、`missing=0`）；
-  模板 `.modinfo` 是 `6.12.76-4k` 但带空 `__versions` 段（`sh_size=0`）⇒ 内核
-  `same_magic(..., has_crcs=true)` 忽略 release 前缀，不改 vermagic 也能在 6.12.58 上加载
-  （PR#16 的 ksupatch vermagic 改写是双保险）；`ksud install --libadbroot … --data-path …` 参数、
-  `sucompat` 的 `/system/bin/su`→`/data/adb/ksud`、管理器包名 `me.weishu.kernelsu`、`.ui.MainActivity`
-  均与 v3.3.1 对齐；`/sys/module/kernelsu` 缺失是 KSU LKM 主动 `kobject_del()` 隐藏（日志文案已纠正）；
-  管理器版本匹配改为 UAPI（本版 UAPI=5），日志/文案补 `32680`。
-- **`lib/version.dart`**：新增 `kKsuManagerVersionCode = 32680`、`kKsuForceFeatures`、`kKsuLoadUargs`；
-  纠正模板注释（资产逐字节官方；运行期由 ksupatch 改写 vermagic + 绑符号）；
-  **`lib/chain98260_env.dart`** 新增 `k98260EnvKsuForceFeatures` 并在 env 里固定下发；
-  **`lib/chain.dart`** 启动日志带上 `KSU_FORCE_FEATURES`，⑧ 失败原因补 `shell_su_adb_only` 提示。
-- **单测**：新增 `test/ksu_params_test.dart`（uargs 内容 / 禁止 adb_root / 单一 argv 形态 / chain.dart 接线 /
-  `assets/ml2.gz` 为新构建 / `prepare_assets.sh` 来源）；`test/chain98260_env_test.dart` 增
-  `KSU_FORCE_FEATURES` 断言；`flutter test` 全绿（110），`flutter analyze` 无 error。
-- **文档**：新增 [`docs/07-ksu-331-adaptation.md`](docs/07-ksu-331-adaptation.md)；同步 README、
-  `docs/01` §6.1、`docs/06` env 表与判据样例、`third_party/kernelsu/{BUILD.md,README.md,tools/README.md}`。
-- **遗留**：64560 候选自加载路径的 `assets/pc` 源码在仓库外（lab `probe_cand.c`），本次不能改；
-  它仍只带 `allow_shell=1`，若管理器开了 `shell_su_adb_only`，该路径加载后 ⑧ 会被拒（回退路径会强制关）。
-  owner 后续把 lab `probe_cand.c:96` 改为单一 uargs（或多参数，新 ml2 已支持）并重编 `assets/pc` 即可同步；
-  真机验证（`su -c id`、`ksud feature get shell_su_adb_only` 的 forced）待设备空出后补。
+- **★ 适配目标升到 KernelSU v3.3.2（versionCode 32767）**（release 2026-12-12）：
+  - 模板 `assets/ksu_template.ko(.gz)` 替换为官方 `lkm-aarch64-android16-6.12_kernelsu.ko` v3.3.2
+    （SHA256 `88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85`、472256 B、242 个具名 UND、
+    strings `welcome to KernelSU version 32767`）；host 用离线表跑 `ksupatch` = 242/242、`missing=0`；
+    host 编译 `rk98260_kopatch` 实测 `PATCHED=242 MISSING=0`（syms 表已补齐缺的 19 个符号）。
+  - v3.3.2 关键差异：**`KERNEL_SU_UAPI_VERSION = 7`**（3.3.1 为 5）；features 列表不变
+    （`shell_su_adb_only` 仍 id 6，默认关）；包名 `me.weishu.kernelsu`、`sucompat` 的
+    `/system/bin/su`→`/data/adb/ksud`、`ksud install --libadbroot --data-path`、`kobject_del` 隐藏 sysfs 均不变；
+    late-load 增加 `ksu_stop_ksud_execve_hook()`（#4048）、init mount ns 修正（#4032）等，模板自带。
+  - 98260 资产同步：`assets/98260/ksud_kernelsu.manager.gz` 换成 v3.3.2 APK 的 `libksud.so`
+    （5427408 B，md5 `76f80f27e151f25cc286fea4bdd8316b`，UAPI 7；旧 3.3.1 的 uapi 5 会被 3.3.2 内核的
+    `ensure_uapi_version_matched()` 拒）；`assets/98260/libadbroot.so.gz` 换成 v3.3.2 的（9632 B，
+    md5 `dcbc30e5…`）；`assets/98260/syms_61258.txt` 重建为 245 行（242 UND + 保留的 `_printk` 等 3 个）——
+    新增 `scripts/ksu98260_syms.py`。
+  - `third_party/kernelsu/source/kernel/` 整体换成 v3.3.2 源码（tag `v3.3.2`、commit `fdd2012b…`、
+    tarball SHA256 `a4e14f76…`）；NOTICE / SHA256SUMS / README / BUILD / SOURCE_OFFER 与
+    `assets/third_party/kernelsu/NOTICE` 同步。
+  - 沿用 `allow_shell=1 force_feature=shell_su_adb_only:0`（64560 回退路径 + 98260
+    `KSU_FORCE_FEATURES=shell_su_adb_only:0`）；**不加 `force_feature=adb_root:1`**（空操作 + 会锁管理器开关）。
+- **★ 版本硬校验（owner 要求）**：
+  - 预检（64560 与 98260 两条链共用 `_preflight`）：读 `dumpsys package me.weishu.kernelsu` 的
+    versionName + versionCode；`normalizeKsuVersionName` 处理 Honor 的 `v` 前缀、`parseKsuVersionCode`
+    解析 versionCode；`checkKsuManagerVersion` 要求**严格等于 3.3.2 / 32767**，不等或读不到（dumpsys 无输出）
+    都**直接阻塞**并写清 lastError（「无法校验」/「只支持 v3.3.2（32767）」），不再只是 ⚠ 警告；
+    98260 路线不再允许没装管理器就开跑。状态条/日志/`ui/header.dart` 显示 `管理器 v3.3.2（32767）`。
+  - 加载后内核侧核对：用 `ksud debug info`（GET_INFO ioctl `perm_check=always_allow`）解析
+    `version` / `uapi_version`，要求 **version=32767 / uapi_version=7**；64560 在 `_runVerify`
+    （`su -c '/data/adb/ksud debug info'`）、98260 在 `_apply98260Result` 成功分支 / `_run98260Verify`
+    （`/data/local/tmp/rk/ksud_kernelsu.manager debug info`，有 su 时兜底 `su -c`）核对；不符或读不到即判失败
+    并给出实际/期望值。
+  - 纯 Dart 逻辑在 `lib/ksu_version_gate.dart`；新增 `test/ksu_version_gate_test.dart`（相等/不等/
+    `v` 前缀/versionCode 解析/读不到/乱序 debug info）。
+- **★ 资产部署改为 md5 比对**（修真机发现的隐患）：64560 `_runEnv` 与 98260 `_deploy98260Assets` 原来只比较
+  `wc -c` 大小就跳过写入；而旧/新 `ml2` 未压缩大小同为 645760 B（内容不同）⇒ 新 ml2 会被跳过、设备留旧二进制。
+  现在 Dart 侧用 `package:crypto` 的 `md5` 算最终字节（含解压 / module.ko 改名与别名改写），设备侧
+  `md5sum | cut -c1-32` 比对；不一致打印 `内容有变化（md5 old → new）⇒ 重写`。`pubspec.yaml` 加 `crypto: ^3.0.3`。
+- **测试/文档**：`flutter test` 129/129 通过；`flutter analyze` 无 error（47 条既有 warning/info 与 main 一致）；
+  新增 `scripts/ksu98260_syms.py`；`docs/07-ksu-331-adaptation.md` 改写为 `docs/07-ksu-332-adaptation.md`；
+  同步 README、`docs/01` §6/§6.1、`docs/02`、`docs/03`、`docs/05`、`docs/06`、`third_party/kernelsu/*`；
+  `scripts/prepare_assets.{sh,_98260.sh}` 更新到 v3.3.2。
+- **真机验证**：见 `docs/07-ksu-332-adaptation.md` §7（记录于 PR 更新）。
 
 ## v1.1.0 — 2026-12-26 — CVE-2026-98260 独立路线 · 64560 优化与延迟 panic 修复 · 日志与设置页改进
 

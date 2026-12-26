@@ -13,7 +13,8 @@
 #   third_party/kernelsu/tools/modload.c → ml2（仓库内源码；finit_module 加载器，多参数拼 uargs）
 #   ksupatch.c          → ksupatch    （UND→kallsyms 绝对地址 / 离线表）
 #   koquery.c           → koquery     （读 .ko 的 vermagic / module_layout CRC）
-#   ksu_template.ko     → 官方 KSU LKM（v3.3.1 lkm-aarch64-android16-6.12）
+#   ksu_template.ko     → 官方 KSU LKM（v3.3.2 lkm-aarch64-android16-6.12，
+#                          sha256 88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85 / 472256B）
 #   kallsyms_6.12.58.bin.gz → 离线符号表（scripts/mk_symtab.py 生成）
 set -eu
 cd "$(dirname "$0")/.."

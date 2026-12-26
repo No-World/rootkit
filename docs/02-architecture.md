@@ -104,7 +104,7 @@ env(部署+校准) → ①permissive → ②probe cred → ③零写 cap_bset
 | `flutter create` 默认（3 ABI + 未压缩资产） | 43.6MB |
 | 仅 arm64 + 资产 gzip | 16.5MB |
 | + 离线符号表（1.07MB gz） | 19.1MB |
-| 符号表瘦身到 394KB（只留 `T/D/B/R` + KSU 所需 225 个白名单） | **17.5MB** |
+| 符号表瘦身到 394KB（只留 `T/D/B/R` + KSU 所需 242 个白名单） | **17.5MB** |
 | + 收款码（2 张 512×512） | 17.9MB |
 
 ## 7. 失败面与提示

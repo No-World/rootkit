@@ -44,7 +44,7 @@ KSU 加载成功后自动跳转 KernelSU。
 ④ 指针写 cap_effective    （`3:cred+0x38:cred+0x40`；值节点改挂同一 cred 的全零 cap 区 `cred+0x30` 当哑节点
                           （`P645_PTRW_TERM`，默认开）⇒ 收尸时 `leftmost` 归零、不进颜色回溯 ⇒ 不再有延迟 panic）
 ⑤ 加载模块 → uid=0       （候选自己 finit_module；模块做 uid=0 + 全 caps + 恢复 selinux initialized + 起 5556 root shell）
-⑥ 补丁 + 加载 KernelSU   （ksupatch 写 kallsyms 绝对地址 + ml2 装载 LKM；uargs：allow_shell=1 + 强制关 3.3.1 的 shell_su_adb_only）
+⑥ 补丁 + 加载 KernelSU   （ksupatch 写 kallsyms 绝对地址 + ml2 装载 LKM；uargs：allow_shell=1 + 强制关 shell_su_adb_only）
 ⑦ su 验证 · 跳转         （su -c id 通过 → 自动打开 KernelSU；成功后状态变为「越狱成功」）
 ```
 
@@ -64,12 +64,15 @@ KSU 加载成功后自动跳转 KernelSU。
     但也只限已验证过的机型 —— 同镜像不等于同内存布局，能跑通要实测；
   - 想支持别的内核，按 [§6 适配其他内核](#6-适配其他内核换机型--换内核版本) 重做 5 项标定；
 - **Shizuku** 已安装并运行（无线调试启动；重启后需重新启动）；
-- **KernelSU 管理器 App 必须已安装：`v3.3.1`（versionCode 32680）**
-  （与本仓库 `assets/ksu_template.ko.gz` 同源；版本不同时 App 只在日志里警告，但可能对不上协议）。
-  v3.3.1 起内核把管理器包名固定为 `me.weishu.kernelsu`（改包名/重打包的不再被识别），版本匹配按 UAPI；
-  v3.3.1 新增的 `shell_su_adb_only`（设置页「限制 Shell 仅可通过 ADB 获取 Root」）若打开，会让 Shizuku
+- **KernelSU 管理器 App 必须已安装：`v3.3.2`（versionCode 32767）**
+  （与本仓库 `assets/ksu_template.ko.gz` 同源；**版本必须严格匹配**：预检会读 `dumpsys package me.weishu.kernelsu`
+  的 versionName/versionCode，不等于 3.3.2/32767 或读不到 ⇒ 直接阻塞并提示，见
+  [docs/07-ksu-332-adaptation.md](docs/07-ksu-332-adaptation.md)；64560 与 98260 两条链都如此）。
+  v3.3.1 起内核把管理器包名固定为 `me.weishu.kernelsu`（改包名/重打包的不再被识别），版本匹配按 UAPI（v3.3.2 为 7）；
+  `shell_su_adb_only`（设置页「限制 Shell 仅可通过 ADB 获取 Root」）若打开，会让 Shizuku
   这类脱离 adbd 的 shell 调 `su` 被拒 —— ⑥ 回退路径与 98260 路线加载时用 `force_feature=shell_su_adb_only:0`
   强制关掉它；64560 自加载路径（`assets/pc` 内置参数）暂只带 `allow_shell=1`，若 ⑧ 失败先关掉该开关。
+  加载后还会用 `ksud debug info` 核对内核侧 `version=32767` / `uapi_version=7`，不符或读不到即判失败。
   **`su` 是这个管理器释放到 `/data/adb/ksu/bin` 的**，没装它 → 模块能加载、⑧ 一定没有 `su`。
   环境检查会先探测：没装就直接拦下并提示，不会白跑几分钟。
   **不需要点管理器里的「安装/修复」**——那是解锁后改 boot.img 的注入流程，与本路径无关：
@@ -246,13 +249,13 @@ python3 scripts/mk_symtab.py kallsyms_<ver>.txt assets/kallsyms_<ver>.bin.gz
 
 **⑤ KernelSU LKM 绑定**（⑥）
 
-- **官方 LKM + `ksupatch`**（本项目在用）：`ksupatch` 把 `.ko` 里 225 个 UND 符号改成 kallsyms 绝对地址
+- **官方 LKM + `ksupatch`**（本项目在用）：`ksupatch` 把 `.ko` 里 **242** 个 UND 符号改成 kallsyms 绝对地址
   （PR#16 起还会把 `.modinfo` 的 vermagic 改写成目标内核 release + 修 SHN_XINDEX）；`ml2` 再 `finit_module`，
   uargs 为 `allow_shell=1 force_feature=shell_su_adb_only:0`（带空格整体作为一个参数；`ml2` 也支持多个 argv 自动拼接）；
   需 root 才能读 `/proc/kallsyms`（或用 `--table` 离线表 + slide）；
-- **为什么 6.12.76 的模板能在 6.12.58 上装**：官方 v3.3.1 LKM 带一个空 `__versions` 段（段存在、`sh_size=0`），
+- **为什么 6.12.76 的模板能在 6.12.58 上装**：官方 v3.3.2 LKM 带一个空 `__versions` 段（段存在、`sh_size=0`），
   内核 `same_magic(..., has_crcs=true)` 会忽略 vermagic 空格前的 release 只比较后缀，故不改 vermagic 也能加载；
-  `ksupatch` 的 vermagic 改写是双保险。细节见 [docs/07-ksu-331-adaptation.md](docs/07-ksu-331-adaptation.md)。
+  `ksupatch` 的 vermagic 改写是双保险。细节见 [docs/07-ksu-332-adaptation.md](docs/07-ksu-332-adaptation.md)。
 - **改 vermagic 直接装**：`.modinfo` 段可搬移重写，但 MODVERSIONS CRC 必须与目标内核一致，否则 `invalid module format`。
 
 ### 6.2 验证顺序（别跳步）
@@ -290,7 +293,7 @@ python3 scripts/mk_symtab.py kallsyms_<ver>.txt assets/kallsyms_<ver>.bin.gz
 | flutter_svg | ^2.1.0 | https://github.com/dnfield/flutter_svg |
 | Shizuku API / Provider | 13.1.5 | https://github.com/RikkaApps/Shizuku-API |
 | Shizuku（App，需用户安装） | 13.x | https://github.com/RikkaApps/Shizuku |
-| KernelSU（LKM 模板） | v3.3.1 / 32680（官方 6.12.76 LKM；资产逐字节官方，运行期 ksupatch 改写 vermagic + SHN_ABS 绑定） | https://github.com/tiann/KernelSU |
+| KernelSU（LKM 模板） | v3.3.2 / 32767（官方 6.12.76 LKM；资产逐字节官方，运行期 ksupatch 改写 vermagic + SHN_ABS 绑定） | https://github.com/tiann/KernelSU |
 | Android Gradle Plugin / SDK | minSdk 26 · targetSdk 34 | https://android.googlesource.com/platform/tools/base/ |
 
 ### 素材 / 规范
@@ -299,7 +302,7 @@ python3 scripts/mk_symtab.py kallsyms_<ver>.txt assets/kallsyms_<ver>.bin.gz
 |---|---|---|
 | `assets/github.svg` | 顶栏 GitHub 猫图标 | https://github.com/simple-icons/simple-icons（CC0） |
 | `assets/98260/{rk98260.gz,rk98260_run.sh,tiny}` | 98260 路线的 OneShot 全链二进制与设备 runner（§177 改名） | 自研 clean-room clone（lab `rk98260`） |
-| `assets/98260/rk98260_kopatch.gz` | 按本 boot 的 slide 给 KernelSU 模板打补丁（vermagic + 225 符号 SHN_ABS；§177 自研，不再用 MagicRoot 的 ko_patch） | 自研（`lab/rk98260/rk98260_kopatch.c`） |
+| `assets/98260/rk98260_kopatch.gz` | 按本 boot 的 slide 给 KernelSU 模板打补丁（vermagic + 242 符号 SHN_ABS；§177 自研，不再用 MagicRoot 的 ko_patch） | 自研（`lab/rk98260/rk98260_kopatch.c`） |
 | `assets/98260/ksud_kernelsu.manager.gz` | KernelSU 用户态 ksud（§177 默认 `KSU_MODE=install`：固定全套子命令 install/feature/post-fs-data/services/boot-completed/sepolicy/resetprop/initrc/su） | KernelSU |
 | `assets/98260/libadbroot.so.gz` | KernelSU 的 libadbroot.so（`ksud install --libadbroot` 用） | KernelSU 管理器 APK |
 | 漏洞编号 CVE-2026-64560 | 内核 `posix-cpu-timers` 在 exec 竞态下的 UAF | 本项目自研 PoC，见 [`docs/01-cve-2026-64560.md`](docs/01-cve-2026-64560.md) |
@@ -327,7 +330,7 @@ CI `build-debug` 绿了才合并。发版 = 合并进 `main` → 打 tag → 发
 | [`docs/04-benchmark.md`](docs/04-benchmark.md) | **实测基准**：160+ 发参数 A/B（管道页预算、喷页量、delete 线程、阈值）、成功率/panic 统计、可复现命令与判定口径，以及「温度因素被数据推翻」的更正记录 |
 | [`docs/05-64560-align.md`](docs/05-64560-align.md) | 64560 优化合入主线（P1-9 / P1-11 / P1-10）：x645 的真实源码是 `exploit_64560_arw.c`、三项对齐、资产重编 md5、`force_feature` 为何不传、2026-12-24 真机验证结果 |
 | [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md) | **CVE-2026-98260 独立路线**：为什么独立而不是替换 64560、打包的 8 个资产、Shizuku 下的执行命令/参数、日志判据与阶段/进度、失败归因/提示表、真机验证清单 |
-| [`docs/07-ksu-331-adaptation.md`](docs/07-ksu-331-adaptation.md) | **KernelSU v3.3.1（32680）装载对齐**：资产/符号/vermagic/UAPI/包名核对、`shell_su_adb_only` 与 `force_feature` 的结论（不加 `adb_root`）、`ml2` 多参数修复、真机验证清单 |
+| [`docs/07-ksu-332-adaptation.md`](docs/07-ksu-332-adaptation.md) | **KernelSU v3.3.2（32767）适配**：资产/符号/UAPI/包名核对、版本硬校验（预检 versionName+versionCode 严格匹配 + 加载后 `ksud debug info` 核对 version/uapi）、`shell_su_adb_only`/`force_feature` 结论、`ml2` 多参数修复、资产 md5 比对、真机验证清单 |
 
 ## 许可证
 
@@ -346,4 +349,4 @@ CI `build-debug` 绿了才合并。发版 = 合并进 `main` → 打 tag → 发
 
 > §177（2026-12-25）起，98260 路线改为**全自研**：二进制 `rk98260` / `rk98260_kopatch` 都是本仓库自己的代码，不再使用 MagicRoot 的 `ko_patch`（`third_party/magicroot` 与 AGPL 声明已删除）；`ksud_kernelsu.manager` 与 `libadbroot.so` 是 KernelSU 的文件（GPL-2.0，同 `third_party/kernelsu/` 声明）。
 
-`assets/ksu_template.ko` 是 KernelSU v3.3.1 的官方 LKM（SHA256 `7e25d68419d08535d35e3630d9f0ff1a08e97a7026d36e878991eecb13554d9f`），本仓库的 `third_party/kernelsu/source/kernel/` 是其完整对应源码；APK 内也随包携带 `assets/third_party/kernelsu/COPYING` 与 `NOTICE`。
+`assets/ksu_template.ko` 是 KernelSU v3.3.2 的官方 LKM（SHA256 `88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85`），本仓库的 `third_party/kernelsu/source/kernel/` 是其完整对应源码；APK 内也随包携带 `assets/third_party/kernelsu/COPYING` 与 `NOTICE`。`assets/98260/ksud_kernelsu.manager.gz` / `libadbroot.so.gz` 也是 v3.3.2 官方管理器 APK 的文件（GPL-2.0，同一份 NOTICE）。

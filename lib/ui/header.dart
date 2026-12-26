@@ -157,7 +157,7 @@ class HeaderCard extends StatelessWidget {
       items.add('KSU 未加载');
     }
     items.add(chain.ksuAppInstalled
-        ? '管理器 ${chain.ksuAppVersion.isEmpty ? "已装" : "v${chain.ksuAppVersion}"}'
+        ? '管理器 ${chain.ksuAppVersion.isEmpty ? "已装" : "v${chain.ksuAppVersion}${chain.ksuAppVersionCode == null ? "" : "(${chain.ksuAppVersionCode})"}"}'
         : '管理器 未装');
     items.add((h['S'] ?? '0').trim() == '1' ? 'su ✓' : 'su ✗');
     if ((h['A'] ?? '').isNotEmpty) items.add('资产 ${h['A']}/${chain.assetTotal}');

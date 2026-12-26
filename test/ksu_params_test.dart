@@ -4,20 +4,22 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rootkit/version.dart';
 
-/// KernelSU v3.3.1（32680）装载参数与 ml2 uargs 护栏（纯 Dart、离线）。
+/// KernelSU v3.3.2（versionCode 32767）装载参数与 ml2 uargs 护栏（纯 Dart、离线）。
 ///
 /// 这些串拼错了不会让 build/analyze 报错，只会在真机上退化成「参数没传到内核」
 /// （旧 ml2 只取 argv[2] 就是例子：force_feature 被静默丢掉）。
 void main() {
   group('KSU 版本常量', () {
-    test('模板对应 KernelSU v3.3.1 / versionCode 32680', () {
-      expect(kKsuManagerVersion, '3.3.1');
-      expect(kKsuManagerVersionCode, 32680);
+    test('模板对应 KernelSU v3.3.2 / versionCode 32767 / UAPI 7', () {
+      expect(kKsuManagerVersion, '3.3.2');
+      expect(kKsuManagerVersionCode, 32767);
+      expect(kKsuKernelVersion, 32767);
+      expect(kKsuUapiVersion, 7);
     });
   });
 
   group('finit_module uargs（kKsuLoadUargs）', () {
-    test('allow_shell=1 + 强制关闭 3.3.1 的 shell_su_adb_only', () {
+    test('allow_shell=1 + 强制关闭 shell_su_adb_only', () {
       expect(kKsuForceFeatures, 'shell_su_adb_only:0');
       expect(kKsuLoadUargs, 'allow_shell=1 force_feature=$kKsuForceFeatures');
       expect(kKsuLoadUargs.split(' '),
@@ -46,14 +48,68 @@ void main() {
     });
   });
 
+  group('assets/ksu_template.ko（官方 v3.3.2 资产）', () {
+    test('大小 472256B、含 version 32767 / vermagic 6.12.76-4k', () {
+      final f = File('assets/ksu_template.ko');
+      expect(f.lengthSync(), 472256);
+      final s = latin1.decode(f.readAsBytesSync(), allowInvalid: true);
+      expect(s.contains('welcome to KernelSU version 32767'), isTrue);
+      expect(s.contains('vermagic=6.12.76-4k'), isTrue);
+    });
+
+    test('gz 解压后与 .ko 一致（472256B）', () {
+      final raw =
+          gzip.decode(File('assets/ksu_template.ko.gz').readAsBytesSync());
+      expect(raw.length, 472256);
+      expect(raw, File('assets/ksu_template.ko').readAsBytesSync());
+    });
+  });
+
+  group('assets/98260 资产（v3.3.2 管理器 APK 抽取）', () {
+    test('ksud_kernelsu.manager 是 3.3.2 / 32767 / uapi 7 的构建', () {
+      final s = latin1.decode(
+          gzip.decode(File('assets/98260/ksud_kernelsu.manager.gz')
+              .readAsBytesSync()),
+          allowInvalid: true);
+      expect(s.contains('32767'), isTrue);
+      expect(s.contains('3.3.2'), isTrue);
+      expect(s.contains('uapi: 7'), isTrue);
+    });
+
+    test('libadbroot.so 是 v3.3.2 APK 的构建（9632B）', () {
+      final raw =
+          gzip.decode(File('assets/98260/libadbroot.so.gz').readAsBytesSync());
+      expect(raw.length, 9632);
+    });
+
+    test('syms_61258.txt 覆盖 3.3.2 模板的 242 个 UND + 保留辅助符号（含 _printk）', () {
+      final lines = File('assets/98260/syms_61258.txt')
+          .readAsLinesSync()
+          .where((l) => l.trim().isNotEmpty)
+          .toList();
+      expect(lines.length, 245);
+      final names = lines.map((l) => l.split(' ').first).toList();
+      expect(names.toSet().length, names.length); // 无重复
+      final set = names.toSet();
+      expect(set.contains('_printk'), isTrue); // rk98260 用它算 slide
+      for (final n in [
+        'strndup_user',
+        'bsearch',
+        'audit_log_start',
+        '__arm64_sys_unshare',
+        'bpf_get_btf_vmlinux',
+      ]) {
+        expect(set.contains(n), isTrue, reason: '缺 3.3.2 新增 UND: $n');
+      }
+    });
+  });
+
   group('assets/ml2.gz 与 modload.c 同步', () {
     test('ml2 是支持多参数拼 uargs 的新构建（usage 含 [param=value ...]）', () {
-      final s = latin1.decode(
-          gzip.decode(File('assets/ml2.gz').readAsBytesSync()),
+      final s = latin1.decode(gzip.decode(File('assets/ml2.gz').readAsBytesSync()),
           allowInvalid: true);
       expect(s.contains('usage: modload file.ko [param=value ...]'), isTrue,
-          reason:
-              'assets/ml2.gz 还是旧构建（只取 argv[2]）：重跑 scripts/prepare_assets.sh');
+          reason: 'assets/ml2.gz 还是旧构建（只取 argv[2]）：重跑 scripts/prepare_assets.sh');
       expect(s.contains('(uargs=%s)'), isTrue);
     });
 

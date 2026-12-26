@@ -6,25 +6,37 @@ Author: weishu
 Upstream: https://github.com/tiann/KernelSU
 License: GNU General Public License v2.0 (see COPYING)
 
-Distributed binary
-------------------
+Distributed binaries
+--------------------
 
 File:    assets/ksu_template.ko
-Origin:  KernelSU v3.3.1 release asset
-URL:     https://github.com/tiann/KernelSU/releases/download/v3.3.1/lkm-aarch64-android16-6.12_kernelsu.ko
-SHA256:  7e25d68419d08535d35e3630d9f0ff1a08e97a7026d36e878991eecb13554d9f
+Origin:  KernelSU v3.3.2 release asset
+URL:     https://github.com/tiann/KernelSU/releases/download/v3.3.2/lkm-aarch64-android16-6.12_kernelsu.ko
+SHA256:  88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85 (472256 bytes)
+         strings: "welcome to KernelSU version 32767" (versionCode 32767), UAPI 7
 
-The file in this repository is byte-identical to the official v3.3.1 asset.
+The file in this repository is byte-identical to the official v3.3.2 asset.
 The gzip copy `assets/ksu_template.ko.gz` has SHA256
-d49ab5e61cee71f3638e87510bfd110383c8804f3c57da4879fc805e07caee13.
+8896d475aec20a7b05d90e2c48ecb6b9b92b37031af5b0286973d691b3c36991.
+
+File:    assets/98260/ksud_kernelsu.manager.gz
+Origin:  lib/arm64-v8a/libksud.so from KernelSU_v3.3.2_32767-release.apk
+         (same v3.3.2 release)
+SHA256:  dacf0587ff08246d688085a10afc15fd6391569e5ec31ec55b8e7fdaa60d1b7e (gz)
+         08f891d2a58e530458d9ee0554734a351449a9b9b5929fe30287fc728b133bc4 (raw, 5427408 bytes)
+
+File:    assets/98260/libadbroot.so.gz
+Origin:  lib/arm64-v8a/libadbroot.so from KernelSU_v3.3.2_32767-release.apk
+SHA256:  fc6111adae1c5e478a5f2fb9001f178cf708bc63abd7c9b5405f3ff80adfec71 (gz)
+         e46735c0fcdfe580a57d5dec683c32b49782230b1532a4a8e314e904f0e70ef5 (raw, 9632 bytes)
 
 Corresponding source
 --------------------
 
-Tag:             v3.3.1
-Commit:          0c0fdb960178fa12d80d6cbcfdcb6ad8be6a865d
-Tarball:         https://github.com/tiann/KernelSU/archive/refs/tags/v3.3.1.tar.gz
-Tarball SHA256:  c5fae490867afe789b15805b3839578db0e295ea59a75040b95829ec7e475c52
+Tag:             v3.3.2
+Commit:          fdd2012b811825045f757d6dc502707558f140f7
+Tarball:         https://github.com/tiann/KernelSU/archive/refs/tags/v3.3.2.tar.gz
+Tarball SHA256:  a4e14f76f04569cc18cb32b8b6b75c3c4613d2964b75ddf19eafa4edeb47e4b3
 Included source: third_party/kernelsu/source/kernel/ (in the project repository,
                  not inside the APK)
 License:         third_party/kernelsu/COPYING (GPL-2.0)
@@ -32,14 +44,16 @@ License:         third_party/kernelsu/COPYING (GPL-2.0)
 Modifications
 -------------
 
-The shipped `.ko` is byte-identical to the official v3.3.1 asset. No changes
+The shipped `.ko` is byte-identical to the official v3.3.2 asset. No changes
 were made to the KernelSU source in this repository.
 
 At runtime, RootKit's MIT-licensed tools modify the loaded image:
 
 - `tools/ksupatch.c` rewrites undefined symbol entries to `SHN_ABS` addresses
-  from the target kernel's symbol table.
+  from the target kernel's symbol table (and rewrites vermagic / SHN_XINDEX).
 - `tools/modload.c` calls `finit_module`.
+- The 98260 route additionally uses RootKit's own `rk98260_kopatch` +
+  `assets/98260/syms_61258.txt` to patch the template per boot (see docs/06).
 
 These tools are not part of KernelSU and are not required to build the LKM.
 
@@ -56,18 +70,3 @@ Project repository
 
 https://github.com/No-World/rootkit
 Compliance materials: https://github.com/No-World/rootkit/tree/main/third_party/kernelsu
-
-Other KernelSU binaries shipped by the app
-------------------------------------------
-
-File:    assets/98260/ksud_kernelsu.manager.gz  (decompressed: ksud)
-Origin:  KernelSU userspace `ksud` (KernelSU upstream, v3.3.1 series)
-SHA256 (gz):      3fb39803f3ad209287a5f7dfa60746f49f318518eaf0732fd77065f2ac731c4a
-SHA256 (raw):     4f7d5fd65631915ea579ff406bd9cbe58217f2c91dac6527f5b2f28ad4508171
-License: GPL-2.0 (see COPYING / corresponding source in third_party/kernelsu/)
-
-File:    assets/98260/libadbroot.so.gz  (decompressed: libadbroot.so)
-Origin:  KernelSU userspace library (libadbroot.so, distributed with the KernelSU manager APK)
-SHA256 (gz):      85d0294d4974f40c46c46639970e0f4c3ad55bcdeb51a14e072f9c445f4e2e8e
-SHA256 (raw):     984f8334ae9d67d3e8a4d536b5e445a2b38e47fc31cd5843dd6744cbe0f9d2e7
-License: GPL-2.0 (see COPYING / corresponding source in third_party/kernelsu/)
