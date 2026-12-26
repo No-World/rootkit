@@ -2,52 +2,63 @@
 
 ## 未发布
 
-
-- **★ 适配目标升到 KernelSU v3.3.2（versionCode 32767）**（release 2026-12-12）：
-  - 模板 `assets/ksu_template.ko(.gz)` 替换为官方 `lkm-aarch64-android16-6.12_kernelsu.ko` v3.3.2
-    （SHA256 `88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85`、472256 B、242 个具名 UND、
-    strings `welcome to KernelSU version 32767`）；host 用离线表跑 `ksupatch` = 242/242、`missing=0`；
-    host 编译 `rk98260_kopatch` 实测 `PATCHED=242 MISSING=0`（syms 表已补齐缺的 19 个符号）。
-  - v3.3.2 关键差异：**`KERNEL_SU_UAPI_VERSION = 7`**（3.3.1 为 5）；features 列表不变
-    （`shell_su_adb_only` 仍 id 6，默认关）；包名 `me.weishu.kernelsu`、`sucompat` 的
-    `/system/bin/su`→`/data/adb/ksud`、`ksud install --libadbroot --data-path`、`kobject_del` 隐藏 sysfs 均不变；
-    late-load 增加 `ksu_stop_ksud_execve_hook()`（#4048）、init mount ns 修正（#4032）等，模板自带。
-  - 98260 资产同步：`assets/98260/ksud_kernelsu.manager.gz` 换成 v3.3.2 APK 的 `libksud.so`
-    （5427408 B，md5 `76f80f27e151f25cc286fea4bdd8316b`，UAPI 7；旧 3.3.1 的 uapi 5 会被 3.3.2 内核的
-    `ensure_uapi_version_matched()` 拒）；`assets/98260/libadbroot.so.gz` 换成 v3.3.2 的（9632 B，
-    md5 `dcbc30e5…`）；`assets/98260/syms_61258.txt` 重建为 245 行（242 UND + 保留的 `_printk` 等 3 个）——
-    新增 `scripts/ksu98260_syms.py`。
-  - `third_party/kernelsu/source/kernel/` 整体换成 v3.3.2 源码（tag `v3.3.2`、commit `fdd2012b…`、
-    tarball SHA256 `a4e14f76…`）；NOTICE / SHA256SUMS / README / BUILD / SOURCE_OFFER 与
-    `assets/third_party/kernelsu/NOTICE` 同步。
-  - 沿用 `allow_shell=1 force_feature=shell_su_adb_only:0`（64560 回退路径 + 98260
-    `KSU_FORCE_FEATURES=shell_su_adb_only:0`）；**不加 `force_feature=adb_root:1`**（空操作 + 会锁管理器开关）。
-- **★ 版本硬校验（owner 要求）**：
-  - 预检（64560 与 98260 两条链共用 `_preflight`）：读 `dumpsys package me.weishu.kernelsu` 的
-    versionName + versionCode；`normalizeKsuVersionName` 处理 Honor 的 `v` 前缀、`parseKsuVersionCode`
-    解析 versionCode；`checkKsuManagerVersion` 要求**严格等于 3.3.2 / 32767**，不等或读不到（dumpsys 无输出）
-    都**直接阻塞**并写清 lastError（「无法校验」/「只支持 v3.3.2（32767）」），不再只是 ⚠ 警告；
-    98260 路线不再允许没装管理器就开跑。状态条/日志/`ui/header.dart` 显示 `管理器 v3.3.2（32767）`。
-  - 加载后内核侧核对：用 `ksud debug info`（GET_INFO ioctl `perm_check=always_allow`）解析
-    `version` / `uapi_version`，要求 **version=32767 / uapi_version=7**；64560 在 `_runVerify`
-    （`su -c '/data/adb/ksud debug info'`）、98260 在 `_apply98260Result` 成功分支 / `_run98260Verify`
-    （`/data/local/tmp/rk/ksud_kernelsu.manager debug info`，有 su 时兜底 `su -c`）核对；不符或读不到即判失败
-    并给出实际/期望值。
-  - 纯 Dart 逻辑在 `lib/ksu_version_gate.dart`；新增 `test/ksu_version_gate_test.dart`（相等/不等/
-    `v` 前缀/versionCode 解析/读不到/乱序 debug info）。
-- **★ 资产部署改为 md5 比对**（修真机发现的隐患）：64560 `_runEnv` 与 98260 `_deploy98260Assets` 原来只比较
+- **★ KernelSU LKM 模板改为「跟本机管理器版本走」**（PR #24；替换原来「写死 v3.3.2 + 严格匹配 3.3.2/32767」）：
+  - **读管理器版本**：`_queryKsuInfoShell` 一次读 `dumpsys package me.weishu.kernelsu` 的 versionName
+    （`normalizeKsuVersionName` 去 Honor 的 `v` 前缀）+ versionCode（`parseKsuVersionCode`）、`pm path`、
+    `uname -r` / `uname -m`、`ro.build.version.release`。
+  - **按版本取官方 LKM**（`lib/ksu_lkm.dart`）：`GET https://api.github.com/repos/tiann/KernelSU/releases/tags/v<versionName>`
+    → 选内核对应的 asset（`lkm-aarch64-android16-6.12_kernelsu.ko`，由 `uname -r` 的 `androidNN-a.b` 推导）
+    → `browser_download_url` 下载 → `asset.digest`（sha256）有就必比。
+  - **下载/上传统一校验**（`validateKsuLkmBytes`）：不是 HTML 错误页、ELF64 小端 aarch64（`e_machine=183`）、
+    内含 `welcome to KernelSU version <N>` 且 **N == 当前管理器 versionCode**；不符/空/截断直接拒绝并写明原因。
+  - **不自动下载**（owner）：启动只检查「本地缓存/上传」并与当前管理器版本比对；缺失或不一致 ⇒ 弹窗
+    （`lib/ui/dialogs/ksu_lkm_dialog.dart`）让用户选「从 GitHub 获取（带进度条）/ 本地上传 LKM / 取消」；
+    取消后再点「开始越狱」会再弹；**模板未就绪不允许开始**（按钮文案「获取 LKM 后开始」+ 原因行；`start()` 内也有守卫）。
+  - **缓存按版本区分**：App 私有目录 `ksu_template/` 下文件名 `lkm_<asset>_v<ver>_c<code>.ko`；管理器升级/
+    降级/重装 ⇒ key 不命中且旧缓存被清理；上传模板的 meta 记录 versionName/versionCode，管理器换版本后作废。
+    设置页可看当前 LKM 版本/来源/符号表覆盖，并有「从 GitHub 获取 / 本地上传 .ko / 清除 LKM 缓存」。
+  - **本地上传 LKM**：SAF `ACTION_OPEN_DOCUMENT`（MethodChannel `pickKo`，不引第三方插件、无需存储权限；上限 8MB）
+    → 走同一套校验 → 存为当前模板（来源标记「本地上传」）；「清除 LKM 缓存」可回到自动获取/重新选择。
+  - **syms 表自动生成**（`lib/ksu_syms.dart`，= `scripts/ksu98260_syms.py` 的 Dart 实现）：模板 `.symtab`
+    的具名 UND 名单（跳过 `__kcfi_typeid_*`）+ `assets/kallsyms_6.12.58.bin.gz` → 98260 的 `syms_61258.txt`
+    （保留 `_printk` 等 4 个辅助符号；v3.3.2 与 bundled 245 行逐字节一致）；缺符号/缺 `_printk` 时 98260 预检拦截。
+    64560 路线用同一 UND 解析做离线表覆盖率检查（ksupatch 默认 `/proc/kallsyms` 主路径 + `ksyms.bin.gz --table`
+    兜底；离线表覆盖全部 UND ⇒ 新模板同样可 patch；v3.3.2 = 242/242）。
+  - **ksud / libadbroot 从本机管理器 APK 提取**（`_deployKsuNativeLibsFromManagerApk`）：
+    `pm path me.weishu.kernelsu` → APK 的 `lib/arm64-v8a/libksud.so`、`libadbroot.so`（`lib/<abi>` 目录或
+    `unzip -p`）写 `/data/local/tmp/rk/{ksud_kernelsu.manager,libadbroot.so}`；校验 ELF magic + 大小；
+    提取失败且管理器恰好是 v3.3.2（32767）才回退内置 gz 资产（并打日志说明）；64560 的 `_ksuUserspaceInstall`
+    同样支持从 APK 提取（原来只找 nativeLibDir）。
+  - **版本闸改「管理器 ↔ LKM 一致」**（`lib/ksu_version_gate.dart`）：`checkKsuManagerVersion` 只要求能读到版本
+    （不再要求等于 3.3.2/32767）；`checkKsuLkmMatchesManager` 校验 LKM 内嵌 version == 管理器 versionCode；
+    加载后 `checkKsuKernelInfo` 要求 `ksud debug info` 的 `version == 管理器 versionCode`（`uapi_version`
+    读到即可，可选严格比对）；`version.dart` 删除 `kKsuManagerVersion/kKsuManagerVersionCode/kKsuKernelVersion/
+    kKsuUapiVersion`，只保留内置兜底常量 `kKsuBundledTemplateVersion(3.3.2)/kKsuBundledTemplateVersionCode(32767)/
+    kKsuBundledTemplateSha256`。
+  - **两条路线都走新逻辑**：`_run64560Env` 部署 `ksu_template.ko` 用运行期模板；`_deploy98260Assets` 的
+    ksu-template/syms 用运行期结果、ksud/libadbroot 用管理器 APK 提取；`k98260Assets` 增加 `source` 字段
+    （bundled/template/syms/managerApk）；内置 `assets/ksu_template.ko(.gz)` / `assets/98260/syms_61258.txt` /
+    `ksud_kernelsu.manager.gz` / `libadbroot.so.gz` 保留为 v3.3.2 兜底/测试种子。
+  - **保留 v3.3.2 适配记录**：内置兜底模板（SHA256 `88dfa463…`、472256 B、242 UND、UAPI 7）、
+    `third_party/kernelsu/source/kernel/` v3.3.2 源码、`scripts/ksu98260_syms.py`、`prepare_assets*.sh`、
+    `shell_su_adb_only:0` / `ml2` 多参数等不变（详见 `docs/07-ksu-332-adaptation.md`）。
+  - **测试/文档**：新增 `test/ksu_lkm_test.dart`（资产名 / release 解析 / 校验 / 本机 loopback 下载+digest /
+    按版本缓存与上传存储）、`test/ksu_syms_test.dart`（UND 解析 / 离线表 / 生成表与 bundled 一致 / 缺符号 /
+    覆盖率）、`test/ksu_template_state_test.dart`（就绪闸 / 弹窗条件 / 98260 syms 要求 / 内置兜底条件）；
+    更新 `test/ksu_params_test.dart`、`test/ksu_version_gate_test.dart`、`test/chain98260_env_test.dart`；
+    文档 `README.md`、`docs/06`、`docs/07`、`docs/01`、`docs/02`、`CHANGELOG.md`；`flutter test` 189/189 通过、
+    `flutter analyze` 无 error。
+- **资产部署改为 md5 比对**（修真机发现的隐患）：64560 `_run64560Env` 与 98260 `_deploy98260Assets` 原来只比较
   `wc -c` 大小就跳过写入；而旧/新 `ml2` 未压缩大小同为 645760 B（内容不同）⇒ 新 ml2 会被跳过、设备留旧二进制。
   现在 Dart 侧用 `package:crypto` 的 `md5` 算最终字节（含解压 / module.ko 改名与别名改写），设备侧
   `md5sum | cut -c1-32` 比对；不一致打印 `内容有变化（md5 old → new）⇒ 重写`。`pubspec.yaml` 加 `crypto: ^3.0.3`。
-- **测试/文档**：`flutter test` 129/129 通过；`flutter analyze` 无 error（47 条既有 warning/info 与 main 一致）；
-  新增 `scripts/ksu98260_syms.py`；`docs/07-ksu-331-adaptation.md` 改写为 `docs/07-ksu-332-adaptation.md`；
-  同步 README、`docs/01` §6/§6.1、`docs/02`、`docs/03`、`docs/05`、`docs/06`、`third_party/kernelsu/*`；
-  `scripts/prepare_assets.{sh,_98260.sh}` 更新到 v3.3.2。
-- **真机验证（2026-12-26，MLY-AN00 / 6.12.58，98260 路线）**：全部通过 —— 管理器升级 v3.3.2（32767）后，
-  版本严格预检 `[pre] ✓ …一致`、资产 md5 比对生效、`KSU_FINIT ok=1 params=[allow_shell=1 force_feature=shell_su_adb_only:0]`、
-  `PATCHED=242 MISSING=0`、`su -c id` = `u:r:ksu:s0`、`ksud debug info` version 32767 / uapi 7、
-  `ksud feature get shell_su_adb_only` Value 0 + `Forced: by boot config`、管理器设置页「此功能已被启动配置强制指定」；
-  详见 `docs/07-ksu-332-adaptation.md` §7（证据：`/data/local/tmp/rk/ksu_load.log`、`rk98260_p1226_221343.log`）。
+- **真机验证（2026-12-26，MLY-AN00 / 6.12.58，98260 路线）**：旧「写死 v3.3.2」流程下全部通过 —— 管理器升级
+  v3.3.2（32767）后，版本严格预检 `[pre] ✓ …一致`、资产 md5 比对生效、
+  `KSU_FINIT ok=1 params=[allow_shell=1 force_feature=shell_su_adb_only:0]`、`PATCHED=242 MISSING=0`、
+  `su -c id` = `u:r:ksu:s0`、`ksud debug info` version 32767 / uapi 7、`ksud feature get shell_su_adb_only`
+  Value 0 + `Forced: by boot config`、管理器设置页「此功能已被启动配置强制指定」；
+  详见 `docs/07-ksu-332-adaptation.md`（证据：`/data/local/tmp/rk/ksu_load.log`、`rk98260_p1226_221343.log`）。
+  **新流程（管理器版本→GitHub 获取/上传/cache/syms 自动生成/APK 提取）待真机验证**。
 
 - **修复：98260 路线没有过温度闸；温度闸改为两条路线共用的统一预检**：`_cooldownGate()` 移到共享的
   `_preflight()` 末尾调用一次（env 预检，两条路线都会走到，与 `requireManager` 无关），**预检通过后才开始跑链**；
@@ -62,6 +73,7 @@
 - **测试**：新增 `test/temp_gate_test.dart`（四档数值与等待时长 / `fromIdx` 越界回退 / `tempGateStep` 与 `tempGateAbort`
   边界 / `tempTier` 分档 / 98260 开跑温度日志格式）；`flutter test` 全绿、`flutter analyze` 无 error。
   文档：`docs/02-architecture.md` §8、`docs/06-cve-2026-98260-route.md`、`README.md` 同步「温度闸是两条路线共用的统一预检、预检通过后才开始跑链」设计。
+
 
 ## v1.1.0 — 2026-12-26 — CVE-2026-98260 独立路线 · 64560 优化与延迟 panic 修复 · 日志与设置页改进
 

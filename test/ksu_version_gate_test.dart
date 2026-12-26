@@ -1,10 +1,22 @@
-import 'package:flutter_test/flutter_test.dart';
-import 'package:rootkit/ksu_version_gate.dart';
-import 'package:rootkit/version.dart';
+import 'dart:io';
+import 'dart:typed_data';
 
-/// KernelSU 版本校验的纯 Dart 单测（管理器 versionName/versionCode 相等/不等/解析失败；
-/// 加载后内核侧 `ksud debug info` 的 version/uapi_version 核对）。
+import 'package:flutter_test/flutter_test.dart';
+import 'package:rootkit/ksu_lkm.dart';
+import 'package:rootkit/ksu_version_gate.dart';
+
+/// KernelSU 版本闸（新方向：管理器版本 ↔ LKM 版本一致）的纯 Dart 单测。
+///
+///   · `checkKsuManagerVersion`：只要求能读到 versionName/versionCode（不写死 3.3.2/32767）；
+///   · `checkKsuLkmMatchesManager`：LKM 内嵌 `welcome to KernelSU version <N>` 的 N 必须等于
+///     当前管理器 versionCode（ELF64 aarch64 + 不是 HTML）；
+///   · `checkKsuKernelInfo`：加载后 `ksud debug info` 的 version 必须等于管理器 versionCode。
 void main() {
+  late Uint8List lkm332;
+  setUpAll(() {
+    lkm332 = Uint8List.fromList(File('assets/ksu_template.ko').readAsBytesSync());
+  });
+
   group('解析 versionName（Honor 的 v 前缀坑）', () {
     test('v 前缀 / V 前缀 / 后缀都规范化成 x.y.z', () {
       expect(normalizeKsuVersionName('v3.3.2'), '3.3.2');
@@ -36,33 +48,26 @@ void main() {
     });
   });
 
-  group('管理器版本校验（严格匹配 3.3.2 / 32767）', () {
-    test('相等 -> ok', () {
+  group('管理器版本读取（不写死某个版本）', () {
+    test('任意版本都可读（v3.3.1 / v3.3.2 / 未来版本）', () {
+      for (final pair in [
+        ['v3.3.1', '32680 minSdk=31'],
+        ['v3.3.2', '32767 minSdk=31'],
+        ['v3.4.0', '40000'],
+        ['3.3.2', '32767'],
+      ]) {
+        final r = checkKsuManagerVersion(
+            versionNameRaw: pair[0], versionCodeRaw: pair[1]);
+        expect(r.ok, isTrue, reason: pair.join('/'));
+        expect(r.versionName, normalizeKsuVersionName(pair[0]));
+        expect(r.versionCode, isNotNull);
+      }
       final r = checkKsuManagerVersion(
           versionNameRaw: 'v3.3.2', versionCodeRaw: '32767 minSdk=31 targetSdk=37');
-      expect(r.ok, isTrue);
       expect(r.versionName, '3.3.2');
       expect(r.versionCode, 32767);
       expect(r.detail.contains('3.3.2'), isTrue);
-    });
-
-    test('versionName 不等（v3.3.1 / v3.3.3）-> 阻塞', () {
-      for (final v in ['v3.3.1', 'v3.3.3', '3.4.0']) {
-        final r = checkKsuManagerVersion(
-            versionNameRaw: v, versionCodeRaw: '32767');
-        expect(r.ok, isFalse, reason: v);
-        expect(r.detail.contains('只支持'), isTrue);
-        expect(r.detail.contains('v3.3.2'), isTrue);
-      }
-    });
-
-    test('versionCode 不等（旧 32680 / 新 32768）-> 阻塞（即使 versionName 写 3.3.2）', () {
-      for (final c in ['32680', '32768']) {
-        final r = checkKsuManagerVersion(
-            versionNameRaw: 'v3.3.2', versionCodeRaw: c);
-        expect(r.ok, isFalse, reason: c);
-        expect(r.detail.contains('versionCode $c'), isTrue);
-      }
+      expect(r.detail.contains('32767'), isTrue);
     });
 
     test('读不到（dumpsys 无输出 / 解析失败）-> 按无法校验阻塞，不静默放行', () {
@@ -72,6 +77,7 @@ void main() {
         ['abc', '32767'],
         ['v3.3.2', 'abc'],
         ['v3.3.2', ''],
+        ['', '32767'],
       ]) {
         final r = checkKsuManagerVersion(
             versionNameRaw: pair[0], versionCodeRaw: pair[1]);
@@ -91,38 +97,97 @@ void main() {
     });
   });
 
+  group('LKM ↔ 管理器 一致性（checkKsuLkmMatchesManager）', () {
+    test('assets/ksu_template.ko（v3.3.2 / 32767）对管理器 32767 -> ok', () {
+      final r = checkKsuLkmMatchesManager(managerVersionCode: 32767, lkm: lkm332);
+      expect(r.ok, isTrue);
+      expect(r.versionCode, 32767);
+      expect(r.sha256Hex.length, 64);
+      expect(r.detail.contains('32767'), isTrue);
+    });
+
+    test('管理器 versionCode 不同（3.3.1=32680 / 未来 40000）-> 拒绝并说明实际/期望', () {
+      for (final code in [32680, 40000]) {
+        final r = checkKsuLkmMatchesManager(
+            managerVersionCode: code, lkm: lkm332);
+        expect(r.ok, isFalse, reason: '$code');
+        expect(r.versionCode, 32767);
+        expect(r.detail.contains('version=32767'), isTrue);
+        expect(r.detail.contains('$code'), isTrue);
+      }
+    });
+
+    test('HTML 错误页 / 非 ELF / 非 aarch64 / 空文件 都拒绝', () {
+      final html = Uint8List.fromList(
+          '<!DOCTYPE html><html><body>rate limited</body></html>'.codeUnits);
+      final rHtml =
+          checkKsuLkmMatchesManager(managerVersionCode: 32767, lkm: html);
+      expect(rHtml.ok, isFalse);
+      expect(rHtml.detail.contains('HTML'), isTrue);
+
+      final rEmpty = checkKsuLkmMatchesManager(
+          managerVersionCode: 32767, lkm: Uint8List(0));
+      expect(rEmpty.ok, isFalse);
+
+      final text = Uint8List.fromList('not an elf file at all'.codeUnits);
+      final rText =
+          checkKsuLkmMatchesManager(managerVersionCode: 32767, lkm: text);
+      expect(rText.ok, isFalse);
+      expect(rText.detail.contains('ELF'), isTrue);
+
+      // ELF64 但 e_machine=x86_64(62)
+      final fake = Uint8List(128);
+      fake[0] = 0x7f;
+      fake[1] = 0x45;
+      fake[2] = 0x4c;
+      fake[3] = 0x46;
+      fake[4] = 2;
+      fake[5] = 1;
+      fake[18] = 62;
+      final rMach =
+          checkKsuLkmMatchesManager(managerVersionCode: 32767, lkm: fake);
+      expect(rMach.ok, isFalse);
+      expect(rMach.detail.contains('aarch64'), isTrue);
+    });
+  });
+
   group('加载后内核侧核对（ksud debug info）', () {
     const okOut = 'version: 32767\nflags: 0xd\n'
         'uapi_version: 7\nfeatures: 0x7\nlkm: true\n'
         'bundled: false\nlate_load: true\nruntime_mode: lkm\npr_build: false\n';
 
-    test('version=32767 / uapi=7 -> ok', () {
-      final r = checkKsuKernelInfo(okOut);
+    test('version 与管理器 versionCode 一致 -> ok（uapi 读到即可）', () {
+      final r = checkKsuKernelInfo(okOut, expectedVersion: 32767);
       expect(r.ok, isTrue);
       expect(r.version, 32767);
       expect(r.uapiVersion, 7);
       expect(r.detail.contains('uapi_version=7'), isTrue);
+      expect(r.detail.contains('32767'), isTrue);
     });
 
-    test('version 不符（旧 3.3.1=32680）-> 判失败并说明期望值', () {
+    test('version 不符（旧 3.3.1=32680 vs 管理器 32767）-> 判失败并说明实际/期望', () {
       const out = 'version: 32680\nuapi_version: 7\n';
-      final r = checkKsuKernelInfo(out);
+      final r = checkKsuKernelInfo(out, expectedVersion: 32767);
       expect(r.ok, isFalse);
       expect(r.detail.contains('version=32680'), isTrue);
       expect(r.detail.contains('期望 version=32767'), isTrue);
     });
 
-    test('uapi_version 不符（旧 5）-> 判失败并说明期望 7', () {
+    test('expectedUapiVersion 给出时也严格比', () {
       const out = 'version: 32767\nuapi_version: 5\n';
-      final r = checkKsuKernelInfo(out);
+      final r = checkKsuKernelInfo(out, expectedVersion: 32767, expectedUapiVersion: 7);
       expect(r.ok, isFalse);
       expect(r.detail.contains('uapi_version=5'), isTrue);
-      expect(r.detail.contains('uapi_version=$kKsuUapiVersion'), isTrue);
+      expect(r.detail.contains('uapi_version=7'), isTrue);
+      // 不给期望 uapi 时只要求读到（uapi 会随 KernelSU 版本变化，不再写死 7）
+      final r2 = checkKsuKernelInfo(out, expectedVersion: 32767);
+      expect(r2.ok, isTrue);
+      expect(r2.uapiVersion, 5);
     });
 
     test('输出为空/不可解析 -> 无法核对（判失败）', () {
       for (final out in ['', 'could not retrieve kernelsu driver fd', 'version: abc']) {
-        final r = checkKsuKernelInfo(out);
+        final r = checkKsuKernelInfo(out, expectedVersion: 32767);
         expect(r.ok, isFalse, reason: out);
         expect(r.detail.contains('无法核对'), isTrue, reason: out);
       }
@@ -133,5 +198,18 @@ void main() {
       expect(parseKsudDebugInt(okOut, 'uapi_version'), 7);
       expect(parseKsudDebugInt(okOut, 'nope'), isNull);
     });
+  });
+
+  test('ksuLkmAssetName 与常用内核对应', () {
+    expect(
+        ksuLkmAssetName(
+            unameR: '6.12.58-android16-6-g3a7ac1674240-abogki541502914-4k'),
+        'lkm-aarch64-android16-6.12_kernelsu.ko');
+  });
+
+  test('validateKsuLkmBytes 边界：文件头识别', () {
+    expect(looksLikeHtmlBytes(Uint8List.fromList('  <html>x'.codeUnits)), isTrue);
+    expect(looksLikeHtmlBytes(lkm332), isFalse);
+    expect(extractKsuWelcomeVersion(lkm332), 32767);
   });
 }

@@ -64,15 +64,26 @@ KSU 加载成功后自动跳转 KernelSU。
     但也只限已验证过的机型 —— 同镜像不等于同内存布局，能跑通要实测；
   - 想支持别的内核，按 [§6 适配其他内核](#6-适配其他内核换机型--换内核版本) 重做 5 项标定；
 - **Shizuku** 已安装并运行（无线调试启动；重启后需重新启动）；
-- **KernelSU 管理器 App 必须已安装：`v3.3.2`（versionCode 32767）**
-  （与本仓库 `assets/ksu_template.ko.gz` 同源；**版本必须严格匹配**：预检会读 `dumpsys package me.weishu.kernelsu`
-  的 versionName/versionCode，不等于 3.3.2/32767 或读不到 ⇒ 直接阻塞并提示，见
-  [docs/07-ksu-332-adaptation.md](docs/07-ksu-332-adaptation.md)；64560 与 98260 两条链都如此）。
-  v3.3.1 起内核把管理器包名固定为 `me.weishu.kernelsu`（改包名/重打包的不再被识别），版本匹配按 UAPI（v3.3.2 为 7）；
+- **KernelSU 管理器 App 必须已安装**（`me.weishu.kernelsu`）—— **不再写死版本，模板跟本机管理器版本走**：
+  - App 启动（及 Shizuku 授权后）读 `dumpsys package me.weishu.kernelsu` 的 versionName + versionCode；
+    按管理器 versionName 取 `tiann/KernelSU` 的 `v<versionName>` Release 的内核对应官方 LKM
+    （`lkm-aarch64-android16-6.12_kernelsu.ko`，由 `uname -r` 的 `androidNN-a.b` 推导）。
+  - **不自动下载**：没有本地 LKM 缓存、或管理器版本与已缓存/上传的 LKM 不一致时，启动弹窗（取消后点
+    「开始越狱」会再弹）让用户选：**从 GitHub 获取**（进度条）/ **本地上传 .ko**（SAF 选文件）/ **取消**；
+    本地上传与在线下载走同一套校验（ELF64 aarch64 + 内嵌 `welcome to KernelSU version <versionCode>`
+    与当前管理器 versionCode 一致）。未就绪不允许开始（按钮「获取 LKM 后开始」+ 原因）。
+  - 成功获取/上传后按版本缓存到 App 私有目录（`ksu_template/lkm_<asset>_v<ver>_c<code>.ko`）；
+    管理器升级/降级/重装后旧缓存自动失效并被清理；选项页可以查看当前 LKM 版本/来源/清除。
+  - 98260 的 `syms_61258.txt` 用模板 UND + 离线表**运行期生成**；`ksud`/`libadbroot` 从**本机管理器 APK** 提取
+    （失败且管理器恰好是 v3.3.2 时回退内置 gz）。内置 `assets/ksu_template.ko(.gz)` 仅作 v3.3.2 可选兜底/测试种子。
+  - 预检（两条路线共用）会重新确认模板与当前管理器版本一致（离线，不自动下载），不一致就拦。
+    详见 [docs/07-ksu-332-adaptation.md](docs/07-ksu-332-adaptation.md)。
+  v3.3.1 起内核把管理器包名固定为 `me.weishu.kernelsu`（改包名/重打包的不再被识别）；
+  加载后会用 `ksud debug info` 核对内核侧 `version` == 管理器 versionCode（`uapi_version` 读到即可），
+  不符或读不到即判失败。
   `shell_su_adb_only`（设置页「限制 Shell 仅可通过 ADB 获取 Root」）若打开，会让 Shizuku
   这类脱离 adbd 的 shell 调 `su` 被拒 —— ⑥ 回退路径与 98260 路线加载时用 `force_feature=shell_su_adb_only:0`
   强制关掉它；64560 自加载路径（`assets/pc` 内置参数）暂只带 `allow_shell=1`，若 ⑧ 失败先关掉该开关。
-  加载后还会用 `ksud debug info` 核对内核侧 `version=32767` / `uapi_version=7`，不符或读不到即判失败。
   **`su` 是这个管理器释放到 `/data/adb/ksu/bin` 的**，没装它 → 模块能加载、⑧ 一定没有 `su`。
   环境检查会先探测：没装就直接拦下并提示，不会白跑几分钟。
   **不需要点管理器里的「安装/修复」**——那是解锁后改 boot.img 的注入流程，与本路径无关：
@@ -110,13 +121,13 @@ cp android/key.properties.example android/key.properties    # 填自己的 keyst
 关键改动点（相对 `flutter create` 模板）：
 - `android/app/build.gradle`：`minSdk=26` + `dev.rikka.shizuku:api/provider:13.1.5`
 - `AndroidManifest.xml`：`rikka.shizuku.ShizukuProvider`（authorities `${applicationId}.shizuku`）
-- `lib/shizuku.dart`：MethodChannel（check/request/run/openApp/getPref/setPref）
-- `android/.../MainActivity.kt`：`Shizuku.newProcess(["sh","-c",cmd])`，支持 stdin 传资产
+- `lib/shizuku.dart`：MethodChannel（check/request/run/openApp/getPref/setPref/**pickKo**）
+- `android/.../MainActivity.kt`：`Shizuku.newProcess(["sh","-c",cmd])`，支持 stdin 传资产；`pickKo` = SAF 选本地 .ko
 - `lib/chain.dart`：阶段机 + 重试 + 命中率统计 + 建议
 - `lib/chain98260_env.dart` / `lib/chain98260_log.dart`：**CVE-2026-98260 独立路线**（ONE_SHOT 一发全链）的
   env/命令构造与日志解析（纯 Dart，可离线单测；见 [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md)）
-- `assets/`：x645(exploit，编自 `../cve-2026-64560/exploit_64560_arw.c`)、pc(候选探针)、module.ko(pwn4 模块)、ml2(加载器)、ksupatch、ksu_template.ko
-- `assets/98260/`（§177 改名 + 自研 kopatch）：`rk98260`（ONE_SHOT 全链二进制）/ `rk98260_run.sh`（设备侧 runner）/ `rk98260_kopatch`（自研，按当场 slide 给 KSU 模板打补丁）/ `tiny` / `syms_61258.txt` / `ksud_kernelsu.manager` / `libadbroot.so`（KernelSU 的）；`module.ko` 与 `ksu_template.ko` 复用 64560 的资产
+- `assets/`：x645(exploit，编自 `../cve-2026-64560/exploit_64560_arw.c`)、pc(候选探针)、module.ko(pwn4 模块)、ml2(加载器)、ksupatch、`ksu_template.ko`（v3.3.2 内置兜底/测试种子；运行期模板来自下载/上传）
+- `assets/98260/`（§177 改名 + 自研 kopatch）：`rk98260`（ONE_SHOT 全链二进制）/ `rk98260_run.sh`（设备侧 runner）/ `rk98260_kopatch`（自研，按当场 slide 给 KSU 模板打补丁）/ `tiny`；`syms_61258.txt` / `ksud_kernelsu.manager` / `libadbroot.so` 运行期分别由模板生成 / 从管理器 APK 提取（内置仅为 v3.3.2 兜底）；`module.ko` 与 `ksu_template.ko` 的内置兜底复用 64560 的资产
 
 ---
 
@@ -135,6 +146,14 @@ cp android/key.properties.example android/key.properties    # 填自己的 keyst
   （`[98260] 开跑温度 xx.x°C，来源 /sys/class/thermal/thermal_zone0/temp`）。
   **状态监控（状态条最前面）会直接显示当前用的 CVE 号**：`CVE-2026-64560` / `CVE-2026-98260`
   （选项里路线说明也带 CVE 编号）。
+- **KernelSU LKM 模板（跟本机管理器版本走；不自动下载）**：启动只检查本地缓存/上传；
+  若**没有 LKM 缓存**或**管理器版本与已缓存/上传的 LKM 不一致**，会弹「KernelSU LKM 模板」弹窗让选：
+  **从 GitHub 获取**（按管理器 `v<versionName>` 取官方 LKM，带进度条 + sha256/ELF/版本校验）、
+  **本地上传 .ko**（SAF 选文件，同样校验 `welcome to KernelSU version <versionCode>` 与管理器一致）、**取消**。
+  取消后再点「开始越狱」会再弹；未就绪时按钮显示「获取 LKM 后开始」、不启动链。
+  选项页 → KernelSU LKM 模板可看当前版本/来源/符号表覆盖，并有「从 GitHub 获取 / 本地上传 .ko / 清除 LKM 缓存」。
+  缓存按版本存 App 私有目录（管理器升级/降级/重装自动失效）；98260 的 `syms_61258.txt` 运行期由模板 UND 生成，
+  `ksud`/`libadbroot` 从管理器 APK 提取。详见 [docs/07](docs/07-ksu-332-adaptation.md)。
 - **打开 App 会先探测现状**（Shizuku 授权后自动执行，无需点开始）：顶部显示
   `现状：SELinux=… · KSU 已/未加载 · su 可用性 · 资产 n/4`（98260 路线为 `n/8`）。
 - **更新检查**（选项里可关，默认开）：启动 2 秒后向 GitHub 读最新**正式** Release
@@ -253,13 +272,15 @@ python3 scripts/mk_symtab.py kallsyms_<ver>.txt assets/kallsyms_<ver>.bin.gz
 
 **⑤ KernelSU LKM 绑定**（⑥）
 
-- **官方 LKM + `ksupatch`**（本项目在用）：`ksupatch` 把 `.ko` 里 **242** 个 UND 符号改成 kallsyms 绝对地址
+- **官方 LKM + `ksupatch`**（本项目在用）：模板（按本机管理器版本获取/上传）的 `.symtab`
+  **具名 UND 符号**（v3.3.2 = 242 个）由 `ksupatch` 改成 kallsyms 绝对地址
   （PR#16 起还会把 `.modinfo` 的 vermagic 改写成目标内核 release + 修 SHN_XINDEX）；`ml2` 再 `finit_module`，
   uargs 为 `allow_shell=1 force_feature=shell_su_adb_only:0`（带空格整体作为一个参数；`ml2` 也支持多个 argv 自动拼接）；
-  需 root 才能读 `/proc/kallsyms`（或用 `--table` 离线表 + slide）；
+  需 root 才能读 `/proc/kallsyms`（或用 `--table` 离线表 + slide；预检会打印离线表覆盖率，v3.3.2 = 242/242）；
 - **为什么 6.12.76 的模板能在 6.12.58 上装**：官方 v3.3.2 LKM 带一个空 `__versions` 段（段存在、`sh_size=0`），
   内核 `same_magic(..., has_crcs=true)` 会忽略 vermagic 空格前的 release 只比较后缀，故不改 vermagic 也能加载；
-  `ksupatch` 的 vermagic 改写是双保险。细节见 [docs/07-ksu-332-adaptation.md](docs/07-ksu-332-adaptation.md)。
+  `ksupatch` 的 vermagic 改写是双保险。模板跟管理器版本走的流程/校验/弹窗/缓存见
+  [docs/07-ksu-332-adaptation.md](docs/07-ksu-332-adaptation.md)。
 - **改 vermagic 直接装**：`.modinfo` 段可搬移重写，但 MODVERSIONS CRC 必须与目标内核一致，否则 `invalid module format`。
 
 ### 6.2 验证顺序（别跳步）
@@ -297,7 +318,7 @@ python3 scripts/mk_symtab.py kallsyms_<ver>.txt assets/kallsyms_<ver>.bin.gz
 | flutter_svg | ^2.1.0 | https://github.com/dnfield/flutter_svg |
 | Shizuku API / Provider | 13.1.5 | https://github.com/RikkaApps/Shizuku-API |
 | Shizuku（App，需用户安装） | 13.x | https://github.com/RikkaApps/Shizuku |
-| KernelSU（LKM 模板） | v3.3.2 / 32767（官方 6.12.76 LKM；资产逐字节官方，运行期 ksupatch 改写 vermagic + SHN_ABS 绑定） | https://github.com/tiann/KernelSU |
+| KernelSU（LKM 模板） | 跟本机管理器版本走：按 `v<versionName>` 取官方 LKM（如 v3.3.2 / 32767 的 6.12.76 LKM）；内置 v3.3.2 仅作兜底/种子 | https://github.com/tiann/KernelSU |
 | Android Gradle Plugin / SDK | minSdk 26 · targetSdk 34 | https://android.googlesource.com/platform/tools/base/ |
 
 ### 素材 / 规范
@@ -307,8 +328,8 @@ python3 scripts/mk_symtab.py kallsyms_<ver>.txt assets/kallsyms_<ver>.bin.gz
 | `assets/github.svg` | 顶栏 GitHub 猫图标 | https://github.com/simple-icons/simple-icons（CC0） |
 | `assets/98260/{rk98260.gz,rk98260_run.sh,tiny}` | 98260 路线的 OneShot 全链二进制与设备 runner（§177 改名） | 自研 clean-room clone（lab `rk98260`） |
 | `assets/98260/rk98260_kopatch.gz` | 按本 boot 的 slide 给 KernelSU 模板打补丁（vermagic + 242 符号 SHN_ABS；§177 自研，不再用 MagicRoot 的 ko_patch） | 自研（`lab/rk98260/rk98260_kopatch.c`） |
-| `assets/98260/ksud_kernelsu.manager.gz` | KernelSU 用户态 ksud（§177 默认 `KSU_MODE=install`：固定全套子命令 install/feature/post-fs-data/services/boot-completed/sepolicy/resetprop/initrc/su） | KernelSU |
-| `assets/98260/libadbroot.so.gz` | KernelSU 的 libadbroot.so（`ksud install --libadbroot` 用） | KernelSU 管理器 APK |
+| `assets/98260/ksud_kernelsu.manager.gz` | KernelSU 用户态 ksud（**v3.3.2 兜底**；正常从本机管理器 APK 提取；§177 默认 `KSU_MODE=install`：固定全套子命令 install/feature/post-fs-data/services/boot-completed/sepolicy/resetprop/initrc/su） | KernelSU |
+| `assets/98260/libadbroot.so.gz` | KernelSU 的 libadbroot.so（**v3.3.2 兜底**；正常从管理器 APK 提取；`ksud install --libadbroot` 用） | KernelSU 管理器 APK |
 | 漏洞编号 CVE-2026-64560 | 内核 `posix-cpu-timers` 在 exec 竞态下的 UAF | 本项目自研 PoC，见 [`docs/01-cve-2026-64560.md`](docs/01-cve-2026-64560.md) |
 | `assets/` 下的原生载荷 | exploit / 候选探针 / 内核模块 / 加载器 / 符号表 | 本项目自行编译；原生源码在本地 `../cve-2026-64560`（未随本仓库发布） |
 
@@ -334,7 +355,7 @@ CI `build-debug` 绿了才合并。发版 = 合并进 `main` → 打 tag → 发
 | [`docs/04-benchmark.md`](docs/04-benchmark.md) | **实测基准**：160+ 发参数 A/B（管道页预算、喷页量、delete 线程、阈值）、成功率/panic 统计、可复现命令与判定口径，以及「温度因素被数据推翻」的更正记录 |
 | [`docs/05-64560-align.md`](docs/05-64560-align.md) | 64560 优化合入主线（P1-9 / P1-11 / P1-10）：x645 的真实源码是 `exploit_64560_arw.c`、三项对齐、资产重编 md5、`force_feature` 为何不传、2026-12-24 真机验证结果 |
 | [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md) | **CVE-2026-98260 独立路线**：为什么独立而不是替换 64560、打包的 8 个资产、Shizuku 下的执行命令/参数、日志判据与阶段/进度、失败归因/提示表、真机验证清单 |
-| [`docs/07-ksu-332-adaptation.md`](docs/07-ksu-332-adaptation.md) | **KernelSU v3.3.2（32767）适配**：资产/符号/UAPI/包名核对、版本硬校验（预检 versionName+versionCode 严格匹配 + 加载后 `ksud debug info` 核对 version/uapi）、`shell_su_adb_only`/`force_feature` 结论、`ml2` 多参数修复、资产 md5 比对、真机验证清单 |
+| [`docs/07-ksu-332-adaptation.md`](docs/07-ksu-332-adaptation.md) | **KernelSU LKM 模板跟本机管理器版本走**（PR #24）：读管理器版本 → 弹窗选「GitHub 获取（进度条）/ 本地上传 / 取消」→ ELF64/welcome version/HTML/sha256 校验 → 按版本缓存 → syms 表自动生成 → ksud/libadbroot 从管理器 APK 提取 → 版本闸改「管理器↔LKM 一致」→ 64560/98260 两条路线接入；含 v3.3.2 适配记录与真机验证 |
 
 ## 许可证
 
@@ -344,7 +365,7 @@ CI `build-debug` 绿了才合并。发版 = 合并进 `main` → 打 tag → 发
 
 | 组件 | 许可证 |
 |---|---|
-| KernelSU（`assets/ksu_template.ko*`、`assets/98260/ksud_kernelsu.manager.gz`） | GPL-2.0；对应源码、修改工具与 NOTICE 见 [`third_party/kernelsu/`](third_party/kernelsu/) |
+| KernelSU（`assets/ksu_template.ko*`、`assets/98260/ksud_kernelsu.manager.gz`、运行时下载/提取的 LKM/ksud） | GPL-2.0；对应源码、修改工具与 NOTICE 见 [`third_party/kernelsu/`](third_party/kernelsu/) |
 | Shizuku API / Provider | Apache-2.0 |
 | flutter_svg | MIT |
 | Simple Icons（`assets/github.svg`） | CC0-1.0 |
@@ -353,4 +374,4 @@ CI `build-debug` 绿了才合并。发版 = 合并进 `main` → 打 tag → 发
 
 > §177（2026-12-25）起，98260 路线改为**全自研**：二进制 `rk98260` / `rk98260_kopatch` 都是本仓库自己的代码，不再使用 MagicRoot 的 `ko_patch`（`third_party/magicroot` 与 AGPL 声明已删除）；`ksud_kernelsu.manager` 与 `libadbroot.so` 是 KernelSU 的文件（GPL-2.0，同 `third_party/kernelsu/` 声明）。
 
-`assets/ksu_template.ko` 是 KernelSU v3.3.2 的官方 LKM（SHA256 `88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85`），本仓库的 `third_party/kernelsu/source/kernel/` 是其完整对应源码；APK 内也随包携带 `assets/third_party/kernelsu/COPYING` 与 `NOTICE`。`assets/98260/ksud_kernelsu.manager.gz` / `libadbroot.so.gz` 也是 v3.3.2 官方管理器 APK 的文件（GPL-2.0，同一份 NOTICE）。
+`assets/ksu_template.ko` 是 KernelSU v3.3.2 的官方 LKM（SHA256 `88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85`，v3.3.2 内置兜底/种子），本仓库的 `third_party/kernelsu/source/kernel/` 是对应源码；APK 内也随包携带 `assets/third_party/kernelsu/COPYING` 与 `NOTICE`。`assets/98260/ksud_kernelsu.manager.gz` / `libadbroot.so.gz` 也是 v3.3.2 官方管理器 APK 的文件（GPL-2.0，同一份 NOTICE）；运行期从用户本机管理器 APK 提取的 `libksud.so` / `libadbroot.so` 与从 GitHub Release 下载的官方 LKM 同样受 KernelSU GPL-2.0 约束。

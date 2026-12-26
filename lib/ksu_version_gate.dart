@@ -1,16 +1,20 @@
-import 'version.dart';
+import 'dart:typed_data';
+
+import 'ksu_lkm.dart';
 
 /// KernelSU 版本校验（纯 Dart，离线可单测）。
 ///
-/// 两条链（64560 / 98260）在预检阶段都走这里：
-///   · 管理器 versionName **严格等于** [kKsuManagerVersion]（3.3.2）且 versionCode **严格等于**
-///     [kKsuManagerVersionCode]（32767）；
-///   · 读不到（dumpsys 没输出 / versionName 或 versionCode 解析失败）→ 按「无法校验」失败，不静默放行。
-/// 加载后再用 [checkKsuKernelInfo] 核对内核侧 `ksud debug info` 的 version / uapi_version。
-
-/// 本模板唯一支持的 KernelSU 管理器的简短描述（用于文案）。
-const String kKsuSupportedLabel =
-    'KernelSU v$kKsuManagerVersion（versionCode $kKsuManagerVersionCode）';
+/// **新方向（PR #24 改为「跟本机管理器版本走」）**：不再硬编码支持某个 KernelSU 版本。
+/// 版本闸变成「管理器版本 ↔ LKM 版本互相一致」：
+///   1. [checkKsuManagerVersion]：读 `dumpsys package me.weishu.kernelsu` 的
+///      versionName（规范化 `v` 前缀）与 versionCode —— 只要求**能读到**；读不到按「无法校验」失败，
+///      不静默放行；
+///   2. [checkKsuLkmMatchesManager]：模板 LKM（在线下载 / 缓存 / 上传 / 内置兜底）的
+///      ELF64 aarch64 + 内嵌 `welcome to KernelSU version <N>` 必须与**当前管理器 versionCode**
+///      一致（N == managerVersionCode）。下载流程本来也是按管理器 versionName 去
+///      `tiann/KernelSU` 取 `v<versionName>` 的 Release，所以管理器换了版本 ⇔ 模板跟着换；
+///   3. [checkKsuKernelInfo]：加载后用 `ksud debug info` 核对内核侧 `version` 必须等于
+///      管理器 versionCode（`uapi_version` 读到即可；给出 [expectedUapiVersion] 时也严格比）。
 
 /// `dumpsys package me.weishu.kernelsu` 的 versionName 解析结果。
 ///
@@ -56,10 +60,11 @@ class KsuManagerCheck {
   }
 }
 
-/// 预检：管理器版本必须严格匹配模板（3.3.2 / 32767）。
+/// 预检第一步：读取并规范化本机 KernelSU 管理器版本（**不**限定某个固定版本）。
 ///
 /// 入参是 `dumpsys package me.weishu.kernelsu` 里读到的原始 versionName / versionCode 字段值
-/// （可以为空 / 乱码；此时返回 ok=false 且 detail 明确写「无法校验」）。
+/// （可以为空 / 乱码；此时返回 ok=false 且 detail 明确写「无法校验」，不静默放行）。
+/// 读不到（未安装 / 被禁用 / 权限受限）直接阻塞。
 KsuManagerCheck checkKsuManagerVersion({
   required String versionNameRaw,
   required String versionCodeRaw,
@@ -68,10 +73,14 @@ KsuManagerCheck checkKsuManagerVersion({
   final vc = parseKsuVersionCode(versionCodeRaw);
   if (vn.isEmpty || vc == null) {
     final got = [
-      if (vn.isEmpty) 'versionName=${versionNameRaw.trim().isEmpty ? '空' : versionNameRaw.trim()}'
-      else 'versionName=v$vn',
-      if (vc == null) 'versionCode=${versionCodeRaw.trim().isEmpty ? '空' : versionCodeRaw.trim()}'
-      else 'versionCode=$vc',
+      if (vn.isEmpty)
+        'versionName=${versionNameRaw.trim().isEmpty ? '空' : versionNameRaw.trim()}'
+      else
+        'versionName=v$vn',
+      if (vc == null)
+        'versionCode=${versionCodeRaw.trim().isEmpty ? '空' : versionCodeRaw.trim()}'
+      else
+        'versionCode=$vc',
     ].join(' / ');
     return KsuManagerCheck(
       ok: false,
@@ -79,25 +88,27 @@ KsuManagerCheck checkKsuManagerVersion({
       versionCode: vc,
       detail: '无法校验 KernelSU 管理器版本（$got）：dumpsys package me.weishu.kernelsu '
           '没有返回可解析的 versionName/versionCode（未安装 / 被禁用 / 权限受限）；'
-          '本模板只支持 $kKsuSupportedLabel，请安装对应版本并打开一次后再试',
-    );
-  }
-  if (vn != kKsuManagerVersion || vc != kKsuManagerVersionCode) {
-    return KsuManagerCheck(
-      ok: false,
-      versionName: vn,
-      versionCode: vc,
-      detail: '已装 KernelSU 管理器 v$vn（versionCode $vc），本模板只支持 $kKsuSupportedLabel'
-          '（模板 LKM 与内核 UAPI $kKsuUapiVersion / 管理器协议按它对齐）；'
-          '请安装 KernelSU v$kKsuManagerVersion（$kKsuManagerVersionCode）后重试',
+          '本 App 按管理器版本下载对应版本的官方 LKM，读不到版本无法继续。'
+          '请装好 KernelSU 管理器并打开一次后再试',
     );
   }
   return KsuManagerCheck(
     ok: true,
     versionName: vn,
     versionCode: vc,
-    detail: 'v$vn（versionCode $vc）与模板 $kKsuSupportedLabel 一致',
+    detail: 'v$vn（versionCode $vc）',
   );
+}
+
+/// 校验「模板 LKM ↔ 当前管理器」版本一致。
+///
+/// 走 [validateKsuLkmBytes]：ELF64 aarch64、不是 HTML、内嵌 `welcome to KernelSU version <N>`
+/// 且 N == [managerVersionCode]。下载/上传/内置兜底都走这一道。
+KsuLkmCheck checkKsuLkmMatchesManager({
+  required int managerVersionCode,
+  required Uint8List lkm,
+}) {
+  return validateKsuLkmBytes(lkm, expectedVersionCode: managerVersionCode);
 }
 
 /// 内核侧 `ksud debug info` 校验结果。
@@ -123,34 +134,50 @@ int? parseKsudDebugInt(String out, String key) {
 
 /// 加载后核对内核侧 KernelSU 版本/协议（ksud debug info 输出）。
 ///
-/// 期望 `version == kKsuKernelVersion (32767)` 且 `uapi_version == kKsuUapiVersion (7)`；
+/// 期望 `version == [expectedVersion]`（= 管理器 versionCode，见 [checkKsuKernelInfo] 调用方）；
+/// `uapi_version` 必须能读到；给出 [expectedUapiVersion] 时也必须相等。
 /// 解析不到也判失败（无法核对，不静默放行）。
-KsuKernelCheck checkKsuKernelInfo(String out) {
+KsuKernelCheck checkKsuKernelInfo(
+  String out, {
+  required int expectedVersion,
+  int? expectedUapiVersion,
+}) {
   final version = parseKsudDebugInt(out, 'version');
   final uapi = parseKsudDebugInt(out, 'uapi_version');
+  final wantUapi =
+      expectedUapiVersion == null ? '' : ' / uapi_version=$expectedUapiVersion';
   if (version == null || uapi == null) {
     return KsuKernelCheck(
       ok: false,
       version: version,
       uapiVersion: uapi,
       detail: '无法核对内核侧 KernelSU 版本：ksud debug info 输出里没有 version/uapi_version'
-          '（ksud 过旧/未安装/内核未响应；期望 version=$kKsuKernelVersion / uapi_version=$kKsuUapiVersion）',
+          '（ksud 过旧/未安装/内核未响应；期望 version=$expectedVersion$wantUapi）',
     );
   }
-  if (version != kKsuKernelVersion || uapi != kKsuUapiVersion) {
+  if (version != expectedVersion) {
     return KsuKernelCheck(
       ok: false,
       version: version,
       uapiVersion: uapi,
-      detail: '内核侧 KernelSU 版本/协议不符：实际 version=$version / uapi_version=$uapi，'
-          '期望 version=$kKsuKernelVersion / uapi_version=$kKsuUapiVersion（模板 $kKsuSupportedLabel）；'
-          '请确认加载的是本模板 LKM 且管理器/ksud 为 v$kKsuManagerVersion',
+      detail: '内核侧 KernelSU 版本不符：实际 version=$version / uapi_version=$uapi，'
+          '期望 version=$expectedVersion（= 当前管理器 versionCode）$wantUapi；'
+          '请确认加载的是与当前管理器版本一致的官方 LKM 模板（加载前可重新下载/上传模板）',
+    );
+  }
+  if (expectedUapiVersion != null && uapi != expectedUapiVersion) {
+    return KsuKernelCheck(
+      ok: false,
+      version: version,
+      uapiVersion: uapi,
+      detail: '内核侧 KernelSU 协议不符：实际 version=$version / uapi_version=$uapi，'
+          '期望 version=$expectedVersion$wantUapi',
     );
   }
   return KsuKernelCheck(
     ok: true,
     version: version,
     uapiVersion: uapi,
-    detail: '内核侧 version=$version · uapi_version=$uapi（与模板 $kKsuSupportedLabel 一致）',
+    detail: '内核侧 version=$version · uapi_version=$uapi（与管理器 versionCode $expectedVersion 一致）',
   );
 }

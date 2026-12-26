@@ -2,7 +2,10 @@
 # prepare_assets_98260.sh — 重建 CVE-2026-98260 路线（docs/06-cve-2026-98260-route.md）的 assets/98260/*
 #
 # §177（2026-12-25 晚）：98260 线改名 + 全自研（不再用 MagicRoot 的 ko_patch / AGPL）。
-# 适配目标：KernelSU v3.3.2（versionCode 32767）——模板/ksud/libadbroot 都来自 v3.3.2 release。
+# 适配目标：KernelSU v3.3.2（versionCode 32767）—— 以下资产现为「内置兜底/测试种子」：
+# PR #24 起运行期模板/ksud/libadbroot/syms 都改为动态（按本机管理器版本从 GitHub 获取或本地上传 /
+# 从本机管理器 APK 提取 / 用模板 UND + 离线表生成，见 docs/07-ksu-332-adaptation.md）；
+# 这里的 v3.3.2 资产只在「管理品恰为 v3.3.2 且无缓存/提取失败」时兜底。
 # 部分源在 lab（D:\honor_root）：
 #   RK98260 : lab/rk98260/rk98260              （ONE_SHOT 全链二进制，md5 5d04530273dcb075816eed38c7760aad）
 #   RUNNER  : work/tmp/rk98260_run.sh          （设备侧 runner，md5 eb6cd4aa9a46890e251655f15c326f3f）

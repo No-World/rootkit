@@ -2,19 +2,25 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rootkit/ksu_lkm.dart';
 import 'package:rootkit/version.dart';
 
-/// KernelSU v3.3.2（versionCode 32767）装载参数与 ml2 uargs 护栏（纯 Dart、离线）。
+/// KernelSU LKM 模板「跟本机管理器版本走」相关常量与兜底资产护栏（纯 Dart、离线）。
+///
+/// 新方向（PR #24）：运行期不再写死 KernelSU 版本 —— App 读管理器 versionName/versionCode →
+/// 按管理器 versionName 取 `tiann/KernelSU` 的 `v<versionName>` Release 的官方 LKM
+/// （`lkm-aarch64-android16-6.12_kernelsu.ko`）→ 校验 + 生成 syms 表。
+/// APK 里的 `assets/ksu_template.ko(.gz)` 只作为「内置兜底（仅管理器 = v3.3.2 时可选）」与测试种子。
 ///
 /// 这些串拼错了不会让 build/analyze 报错，只会在真机上退化成「参数没传到内核」
 /// （旧 ml2 只取 argv[2] 就是例子：force_feature 被静默丢掉）。
 void main() {
-  group('KSU 版本常量', () {
-    test('模板对应 KernelSU v3.3.2 / versionCode 32767 / UAPI 7', () {
-      expect(kKsuManagerVersion, '3.3.2');
-      expect(kKsuManagerVersionCode, 32767);
-      expect(kKsuKernelVersion, 32767);
-      expect(kKsuUapiVersion, 7);
+  group('内置兜底常量（只用于断网兜底；不是运行期硬编码的版本闸）', () {
+    test('内置模板对应 v3.3.2 / 32767，sha256 与资产一致', () {
+      expect(kKsuBundledTemplateVersion, '3.3.2');
+      expect(kKsuBundledTemplateVersionCode, 32767);
+      final raw = File('assets/ksu_template.ko').readAsBytesSync();
+      expect(sha256HexOf(raw), kKsuBundledTemplateSha256);
     });
   });
 
@@ -48,7 +54,7 @@ void main() {
     });
   });
 
-  group('assets/ksu_template.ko（官方 v3.3.2 资产）', () {
+  group('assets/ksu_template.ko（内置兜底 = 官方 v3.3.2 LKM）', () {
     test('大小 472256B、含 version 32767 / vermagic 6.12.76-4k', () {
       final f = File('assets/ksu_template.ko');
       expect(f.lengthSync(), 472256);
@@ -65,7 +71,7 @@ void main() {
     });
   });
 
-  group('assets/98260 资产（v3.3.2 管理器 APK 抽取）', () {
+  group('assets/98260 兜底资产（v3.3.2，仅提取失败时兜底）', () {
     test('ksud_kernelsu.manager 是 3.3.2 / 32767 / uapi 7 的构建', () {
       final s = latin1.decode(
           gzip.decode(File('assets/98260/ksud_kernelsu.manager.gz')
@@ -82,7 +88,7 @@ void main() {
       expect(raw.length, 9632);
     });
 
-    test('syms_61258.txt 覆盖 3.3.2 模板的 242 个 UND + 保留辅助符号（含 _printk）', () {
+    test('syms_61258.txt 兜底种子（= 3.3.2 模板 245 行；运行期按模板自动生成）', () {
       final lines = File('assets/98260/syms_61258.txt')
           .readAsLinesSync()
           .where((l) => l.trim().isNotEmpty)

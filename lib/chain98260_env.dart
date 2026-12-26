@@ -41,9 +41,19 @@ String chain98260CabLog(String tag) => '$k98260RkDir/rk98260_$tag.log';
 String chain98260HelperLog(String tag) => '$k98260RkDir/rk98260_${tag}_h.log';
 String chain98260Done(String tag) => '$k98260RkDir/rk98260_$tag.done';
 
+/// 98260 资产的内容来源（PR #24 新方向：KernelSU 模板跟本机管理器版本走）
+///
+/// · [bundled]     —— 直接读 APK 内自带的 asset（rk98260 / runner / kopatch / tiny / module.ko）
+/// · [template]    —— 运行期解析出的 KernelSU LKM 模板（下载/缓存/上传/内置兜底；与管理器版本校验过）
+/// · [syms]        —— 运行期用「模板 UND + assets/kallsyms_6.12.58.bin.gz」生成的 syms 表
+/// · [managerApk]  —— 从本机管理器 APK（`pm path me.weishu.kernelsu`）里现提取的
+///                    `lib/arm64-v8a/{libksud.so,libadbroot.so}`；[C98260Asset.asset] 指向的
+///                    内置 gz 只在「提取失败且管理器恰好是 v3.3.2」时作兜底（见 chain.dart）
+enum C98260AssetSource { bundled, template, syms, managerApk }
+
 /// 一个要部署到设备的资产（APK 内路径 → 设备路径）
 class C98260Asset {
-  /// APK asset key（rootBundle.load 用）
+  /// APK asset key（rootBundle.load 用；[source] 不是 [C98260AssetSource.bundled] 时是兜底/校验种子）
   final String asset;
 
   /// 设备上的绝对路径
@@ -55,8 +65,13 @@ class C98260Asset {
   /// 是否按 64560 路线那样把模块名 `pwn4`→`pwnX` 唯一化（同一 boot 允许多次加载）
   final bool uniqueModuleName;
 
+  /// 内容来源（见 [C98260AssetSource]）
+  final C98260AssetSource source;
+
   const C98260Asset(this.asset, this.path,
-      {this.gz = true, this.uniqueModuleName = false});
+      {this.gz = true,
+      this.uniqueModuleName = false,
+      this.source = C98260AssetSource.bundled});
 }
 
 /// 98260 路线需要部署的全部资产（8 个）
@@ -69,10 +84,10 @@ class C98260Asset {
 /// | rk98260_kopatch | assets/98260/rk98260_kopatch.gz | 自研 kopatch：按当前 slide 打 KSU 模板（vermagic + SHN_ABS） |
 /// | tiny | assets/98260/tiny | EXEC_TARGET（336B 死循环 stub） |
 /// | module.ko | assets/module.ko | FINIT_KO（pwn4 模块） |
-/// | ksu-template.ko | assets/ksu_template.ko.gz | 官方 KSU v3.3.2 LKM 模板 |
-/// | syms_61258.txt | assets/98260/syms_61258.txt | 符号 link 地址表（226 行） |
-/// | ksud_kernelsu.manager | assets/98260/ksud_kernelsu.manager.gz | ksud（子命令全套：install/feature/…/su） |
-/// | libadbroot.so | assets/98260/libadbroot.so.gz | KernelSU 的 libadbroot.so（ksud install --libadbroot 用） |
+/// | ksu-template.ko | 运行期模板（下载/缓存/上传） | KernelSU LKM（跟本机管理器版本走）；`assets/ksu_template.ko.gz` 仅作 v3.3.2 默认兜底/单测种子 |
+/// | syms_61258.txt | 运行期生成（模板 UND + 离线符号表） | 符号 link 地址表（v3.3.2 = 245 行）；`assets/98260/syms_61258.txt` 仅作兜底/单测种子 |
+/// | ksud_kernelsu.manager | 本机管理器 APK 的 `lib/arm64-v8a/libksud.so` | ksud（子命令全套：install/feature/…/su）；内置 gz 仅 v3.3.2 兜底 |
+/// | libadbroot.so | 本机管理器 APK 的 `lib/arm64-v8a/libadbroot.so` | KernelSU 的 libadbroot.so（ksud install --libadbroot 用）；内置 gz 仅 v3.3.2 兜底 |
 const List<C98260Asset> k98260Assets = [
   C98260Asset('assets/98260/rk98260.gz', k98260Bin),
   C98260Asset('assets/98260/rk98260_run.sh', k98260RunSh, gz: false),
@@ -80,10 +95,14 @@ const List<C98260Asset> k98260Assets = [
   C98260Asset('assets/98260/tiny', k98260Tiny, gz: false),
   C98260Asset('assets/module.ko', k98260FinitKo,
       gz: false, uniqueModuleName: true),
-  C98260Asset('assets/ksu_template.ko.gz', k98260KsuTemplate),
-  C98260Asset('assets/98260/syms_61258.txt', k98260Syms, gz: false),
-  C98260Asset('assets/98260/ksud_kernelsu.manager.gz', k98260Ksud),
-  C98260Asset('assets/98260/libadbroot.so.gz', k98260LibAdbRoot),
+  C98260Asset('assets/ksu_template.ko.gz', k98260KsuTemplate,
+      source: C98260AssetSource.template),
+  C98260Asset('assets/98260/syms_61258.txt', k98260Syms,
+      gz: false, source: C98260AssetSource.syms),
+  C98260Asset('assets/98260/ksud_kernelsu.manager.gz', k98260Ksud,
+      source: C98260AssetSource.managerApk),
+  C98260Asset('assets/98260/libadbroot.so.gz', k98260LibAdbRoot,
+      source: C98260AssetSource.managerApk),
 ];
 
 /// 「加载 KernelSU」开关的 env 键（§177 定稿；默认 1，关时才下发 `KSU_ENABLE=0`）。

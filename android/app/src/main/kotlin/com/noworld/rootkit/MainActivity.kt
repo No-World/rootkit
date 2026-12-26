@@ -1,11 +1,14 @@
 package com.noworld.rootkit
 
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import android.util.Base64
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -24,6 +27,9 @@ class MainActivity : FlutterActivity() {
     private val channelName = "rootkit/shizuku"
     private val pool = Executors.newCachedThreadPool()
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingPickResult: MethodChannel.Result? = null
+    private val reqPickKo = 4321
+    private val maxUploadKoBytes = 8 * 1024 * 1024
 
     private val permissionListener =
         Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -44,6 +50,55 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         Shizuku.removeRequestPermissionResultListener(permissionListener)
         super.onDestroy()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != reqPickKo) return
+        val cb = pendingPickResult
+        pendingPickResult = null
+        if (cb == null) return
+        val uri: Uri? = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (uri == null) {
+            cb.success(null)
+            return
+        }
+        pool.execute {
+            val out = runCatching { readPickedKo(uri) }.getOrNull()
+            Handler(Looper.getMainLooper()).post { cb.success(out) }
+        }
+    }
+
+    /** 读 SAF 选中的 .ko（无存储权限；上限 8MB）；返回 {name,size,b64}，超限/失败返回 null */
+    private fun readPickedKo(uri: Uri): MutableMap<String, Any>? {
+        val bytes = contentResolver.openInputStream(uri)?.use { ins ->
+            val bos = ByteArrayOutputStream()
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                if (bos.size() + n > maxUploadKoBytes) return null
+                bos.write(buf, 0, n)
+            }
+            bos.toByteArray()
+        } ?: return null
+        if (bytes.isEmpty()) return null
+        var name = ""
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) name = c.getString(idx) ?: ""
+                    }
+                }
+        }
+        if (name.isEmpty()) name = uri.lastPathSegment ?: "uploaded.ko"
+        return hashMapOf(
+            "name" to name,
+            "size" to bytes.size,
+            "b64" to Base64.encodeToString(bytes, Base64.NO_WRAP)
+        )
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -119,6 +174,27 @@ class MainActivity : FlutterActivity() {
                     }
 
                     "filesDir" -> result.success(filesDir.absolutePath)
+
+                    "pickKo" -> {
+                        // SAF 选本地 .ko（不依赖存储权限）；结果在 onActivityResult 回传
+                        pendingPickResult?.let { old -> runCatching { old.success(null) } }
+                        pendingPickResult = result
+                        try {
+                            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(
+                                    Intent.EXTRA_MIME_TYPES,
+                                    arrayOf("application/octet-stream", "*/*")
+                                )
+                                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
+                            }
+                            startActivityForResult(i, reqPickKo)
+                        } catch (_: Throwable) {
+                            pendingPickResult = null
+                            result.success(null)
+                        }
+                    }
 
                     "saveImage" -> {
                         val assetPath = call.argument<String>("asset") ?: ""
