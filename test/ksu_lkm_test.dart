@@ -207,8 +207,10 @@ void main() {
 
     test('按 v<versionName> 取 Release → 选资产 → 下载（digest 校验）', () async {
       late int port;
+      final requestedPaths = <String>[];
       final srv = await serve((req) async {
-        if (req.uri.path.endsWith('/v3.3.2')) {
+        requestedPaths.add(req.uri.path);
+        if (req.uri.path.endsWith('/releases/tags/v3.3.2')) {
           req.response.headers.contentType = ContentType.json;
           req.response.write(jsonEncode(<String, dynamic>{
             'tag_name': 'v3.3.2',
@@ -232,6 +234,9 @@ void main() {
       try {
         final rel = await fetchKsuRelease('3.3.2',
             apiBase: Uri.parse('http://127.0.0.1:$port/repos/tiann/KernelSU/releases'));
+        // GitHub 端点必须是 /releases/tags/v<versionName>（漏了 /tags/ 会 404）
+        expect(requestedPaths,
+            ['/repos/tiann/KernelSU/releases/tags/v3.3.2']);
         expect(rel.tag, 'v3.3.2');
         final asset =
             pickKsuLkmAsset(rel, 'lkm-aarch64-android16-6.12_kernelsu.ko');
@@ -250,7 +255,7 @@ void main() {
     test('asset.digest 与实际不符 -> 拒绝；404 -> 说清没有该版本 Release', () async {
       late int port;
       final srv = await serve((req) async {
-        if (req.uri.path.endsWith('/v3.3.2')) {
+        if (req.uri.path.endsWith('/releases/tags/v3.3.2')) {
           req.response.write(jsonEncode(<String, dynamic>{
             'tag_name': 'v3.3.2',
             'assets': [

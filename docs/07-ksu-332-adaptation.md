@@ -217,19 +217,32 @@
 > 证据路径：设备 `/data/local/tmp/rk/ksu_load.log`（on device）、`rk98260_p1226_221343.log`；
 > 本地副本 `C:\Users\NoWorld\AppData\Local\Temp\ksu_load_verified.log`、`rk98260_verified.log`。
 
-### 13.2 新流程（管理器版本 → 缓存/弹窗 GitHub 获取/上传 → 校验 → syms 生成 → APK 提取）⏳ 待真机验证
+### 13.2 2026-12-27（MLY-AN00 / 6.12.58）· PR #24 新流程 · 98260 路线 ✅
 
-离线已验证：`flutter test` 全绿（189 条，含真实 v3.3.2 模板与离线表的解析/生成/校验、loopback HTTP 下载+
-digest、按版本缓存/上传存储、就绪闸/弹窗条件）。真机请覆盖：
-1. 管理器 v3.3.2 + 首次无缓存 ⇒ 启动弹窗；点「从 GitHub 获取」进度条 → 就绪 → 开始可点；
-   再启动命中缓存（不再弹）；缓存文件在 App 私有目录 `ksu_template/lkm_lkm-aarch64-android16-6.12_kernelsu.ko_v3.3.2_c32767.ko`。
-2. 管理器升级/降级（versionCode 变化）⇒ 启动识别不一致并弹窗；旧缓存被清；重新获取后可跑。
-3. 「本地上传 LKM」：选正确 v3.3.2 官方 LKM 通过；选其他版本/HTML/错误文件被拒并说明原因；
-   清除上传后回到自动获取/重新选择。
-4. 98260：ksud/libadbroot 从管理器 APK 提取日志（`ksud/libadbroot 已从管理器 APK 提取（…）`）、
-   `syms_61258.txt` 与 bundled 一致、`PATCHED=242 MISSING=0`、管理器面板 UAPI 7 正常。
-5. 64560：`[ksu] 模板：…`、离线表覆盖 242/242、`ksupatch` 主路径/兜底均 `missing=0` + 加载后
-   `ksud debug info` version == 管理器 versionCode。
+> 设备 HONOR MLY-AN00（`6.12.58-android16-6-g3a7ac1674240-abogki541502914-4k`），管理器
+> `me.weishu.kernelsu` = v3.3.2（32767）；debug APK `com.noworld.rootkit.debug` **v1.1.0-prtest（versionCode 10100）**
+> （本地 `PR_TEST_BUILD=1 flutter build apk --release --target-platform android-arm64`，23.8MB，debug 签名与旧包一致，
+> `adb install -r` 覆盖安装）。测试前把已加载的 KSU 清掉：**正常重启到干净 boot**
+> `6651e599-c18f-442f-b475-1b4a926a3eb1`（Enforcing、无 kernelsu/pwn、load 15.3、su 不可用；
+> 跑前 `am force-stop com.noworld.rootkit` 避免双包轮询），并重启 Shizuku（Shizuku-Next → 启动，
+> `shizuku_server` shell uid，App 授权仍在）。
+
+| 验证项 | 实测结果 |
+|---|---|
+| 首次无缓存启动 | 启动后自动弹「KernelSU LKM 模板」弹窗：正文「没有 LKM 缓存（管理器 v3.3.2 / 32767）…（lkm-aarch64-android16-6.12_kernelsu.ko）…」；按钮「从 GitHub 获取」「本地上传 LKM」「取消」（管理器 = 3.3.2 时多一个「使用内置 v3.3.2 模板（断网兜底…）」小按钮）；状态胶囊 `LKM 需获取`，底部 `KernelSU LKM 未就绪：没有 LKM 缓存（管理器 v3.3.2 / 32767）` + 按钮「获取 LKM 后开始」。日志：`[ksu] 检查本地 LKM 模板（启动）：管理器 v3.3.2（32767）` → `[ksu] 没有 LKM 缓存（管理器 v3.3.2 / 32767） ⇒ 需要用户选择：从 GitHub 获取 / 本地上传 / 取消` |
+| 点「取消」→ 再点开始 | 弹窗关闭（无副作用）；点底部「获取 LKM 后开始」→ **弹窗再次弹出**、链未启动（无 `[start]` 执行、状态仍空闲）。 |
+| 「从 GitHub 获取」+ 进度条 | 弹窗内出现进度条 + 文案：`正在查询 GitHub Release v3.3.2…` → `正在下载 lkm-aarch64-android16-6.12_kernelsu.ko（2% · 9/461KB）…` → `96% · 446/461KB`；完成后弹窗自动关闭、状态胶囊 `LKM v3.3.2 / 32767 就绪`、按钮恢复「开始越狱」。日志：`[ksu] 下载 lkm-aarch64-android16-6.12_kernelsu.ko（461KB · digest sha256 88dfa463958…) ← https://github.com/tiann/KernelSU/releases/download/v3.3.2/lkm-aarch64-android16-6.12_kernelsu.ko`、`[ksu] syms 表：模板 UND=242 · 保留额外 3 · 共 245 行（含 _printk）`、`[ksu] ✓ LKM v3.3.2 / 32767 就绪（GitHub 在线下载 · lkm-aarch64-android16-6.12_kernelsu.ko · 461KB）`。缓存文件：`/data/user/0/com.noworld.rootkit.debug/files/ksu_template/lkm_lkm-aarch64-android16-6.12_kernelsu.ko_v3.3.2_c32767.ko`（472256 B，md5 `0b8cb9cd…` = 官方模板）。 |
+| 命中缓存重启 | 重启 App：无弹窗；日志 `[ksu] 检查本地 LKM 模板（启动）：管理器 v3.3.2（32767）` → `[ksu] syms 表：… 245 行` → `[ksu] ✓ LKM v3.3.2 / 32767 就绪（同版本缓存 · …）`；胶囊 `LKM v3.3.2 / 32767 就绪`。 |
+| 管理器 ↔ 缓存不一致（模拟） | 把缓存改名为旧版本 `lkm_..._v3.3.1_c32680.ko` 后重启：启动日志 `[ksu] 已清理 1 个旧版本 LKM 缓存（当前管理器 v3.3.2 / 32767）`、`[ksu] 当前管理器 v3.3.2（32767）与旧 LKM 缓存不一致，旧缓存已清除 ⇒ 需要用户选择…`；弹窗首句「当前管理器 v3.3.2（32767）与旧 LKM 缓存不一致，旧缓存已清除」；旧缓存文件被删（目录清空）。 |
+| 本地上传 LKM（SAF） | 弹窗「本地上传 LKM」→ 系统 DocumentsUI（`com.android.documentsui`）→ 荣耀Magic9/Download 选 `lkm-aarch64-android16-6.12_kernelsu.ko` → 返回 App：校验通过；日志 `[ksu] syms 表：模板 UND=242 · 保留额外 3 · 共 245 行（含 _printk）`、`[ksu] ✓ LKM v3.3.2 / 32767 就绪（本地上传 · …）`、`[ksu] ✓ 已上传并设为当前模板…`；设备 `ksu_template/uploaded.ko`（472256 B）+ `uploaded.json`（`{"name":"lkm-aarch64-android16-6.12_kernelsu.ko","versionName":"3.3.2","versionCode":32767,"sha256":"88dfa463…","size":472256,...}`）。弹窗自动关闭；状态条就绪。 |
+| 选项页 LKM 区块 | 选项 → KernelSU LKM 模板：显示「LKM v3.3.2 / 32767 就绪（本地上传 · … · 461KB）」「来源：本地上传（…）」「资产：lkm-aarch64-android16-6.12_kernelsu.ko · sha256 88dfa463958…」「符号表：UND 覆盖 242/242 · 可用（245 行）」；按钮「从 GitHub 获取 / 重试」「本地上传 .ko」「清除 LKM 缓存」。 |
+| 98260 新流程全链（干净 boot） | 重启后（boot `6651e599…`，Enforcing、无 kernelsu、load 15.3、su 不可用）启动 App：模板走**本地上传**缓存（无弹窗）；点「开始越狱」（全程零 adb 12 分钟）→ 成功：`[pre] ✓ KernelSU 管理器：v3.3.2（versionCode 32767）`、`[pre] ✓ LKM v3.3.2 / 32767 就绪（本地上传 · …）`、`[98260] ksud/libadbroot 已从管理器 APK 提取（libdir:/data/app/~~…/me.weishu.kernelsu-…/lib/arm64 · ksud 5300KB md5 76f80f27e151f25cc286fea4bdd8316b · libadbroot 9632B md5 dcbc30e5e37efae47c5124dfadb84a89）`、`ksu-template.ko ✓ (461KB)`、`syms_61258.txt ✓ (8KB)`、`开跑温度 39.9°C`、`进度：n=1 hit=1 cap16=1 slide=0x26e3400000 finit=true mods=1 tail=true su=true`、`shell rc=0（43s）`、`[ksu] 内核侧核对（… debug info）：version: 32767 · flags: 0x5 · uapi_version: 7 · features: 0x7 · lkm: true · bundled: false · late_load: true · runtime_mode: late-load`、`[ksu] ✓ 内核侧 version=32767 · uapi_version=7（与管理器 versionCode 32767 一致）`、`[98260] ★ 全链成功：uid=0(root) … context=u:r:ksu:s0`、`[clean]` 清理。 |
+| rk98260 日志 | `rk98260_p1227_005826.log`：`attempt 1/30`，`attempt 1 达成（enforce=0）`，`*** STOP_ON_KSU: kernelsu 已在 /proc/modules ⇒ 停手 ***`，`SUCCESS（enforce=1）`，`TEND … rc=0`（attempt 1 命中，43s 完成）。 |
+| ksu_load.log | `table symbols=245 slide=0x26e3400000 release=6.12.58-…`；`symbols(placeholders)=242 patched=242 missing=0 kcfi_kept=0`；`VERMAGIC=6.12.58-…`；`PATCHED=242 MISSING=0 REPAIRED=0`；`KO_PATCH_RC=0`；`KSU_FINIT ok=1 rc=0 errno=0 params=[allow_shell=1 force_feature=shell_su_adb_only:0]`；`KSU_MODS=1`；`KSU_MODE=install SU_ENABLE=1 KSU_STEPS=install,feature,post-fs-data,service,boot-completed,sepolicy,resetprop,initrc,su`；`KSU_INSTALL_RC=0 / KSU_FEATURE_RC=0 / KSU_PFD_RC=0 / KSU_SVC_RC=0 / KSU_BC_RC=0 / KSU_SEPOLICY_RC=0 / KSU_RESETPROP_RC=0 / KSU_INITRC_RC=0`；`/system/bin/su` 5427408B；`kernelsu 253952 1 - Live …`；`SU_ID_RC=0 / SU_CTX_RC=0`（`context=u:r:ksu:s0`）。 |
+| 加载后验证 | `su -c id` = `uid=0(root) … context=u:r:ksu:s0`；`ksud debug info` = `version: 32767 / flags: 0x5 / uapi_version: 7 / features: 0x7 / lkm: true / bundled: false / late_load: true / runtime_mode: late-load`；`ksud feature get shell_su_adb_only` = `Value: 0 / Status: disabled / Forced: by boot config`，`feature check` = `forced`；App 状态条 `KSU 已加载 · 管理器 v3.3.2(32767) · su ✓ · 资产 0/9`（成功后清理）。 |
+| 真机发现并修复的问题 | ① `fetchKsuRelease` 拼成 `/releases/v3.3.2`（漏 `/tags/`）→ 真机 404「GitHub 上没有 KernelSU v3.3.2 的 Release」；修复为 `/releases/tags/v<versionName>`，并让 loopback 单测断言请求路径就是 `/repos/tiann/KernelSU/releases/tags/v3.3.2`。② 模板就绪后建议卡仍显示旧的「KernelSU LKM 模板未就绪」→ `_setKsuTemplateState` 在非运行状态下刷新 `_advice()`。 |
+| 未在真机覆盖 | 64560 路线真机（保留到后续；本轮只跑 98260）；「清除 LKM 缓存」按钮真机点击（代码路径已单测覆盖）；其他管理器版本（非 3.3.2）真机升级/降级（用改缓存名模拟不一致已验证）；「使用内置 v3.3.2 模板」按钮真机点击。 |
+
 
 ## 14. 已知限制 / 后续
 

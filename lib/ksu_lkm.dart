@@ -407,7 +407,9 @@ Future<KsuRelease> fetchKsuRelease(
       (v.startsWith('v') || v.startsWith('V')) ? 'v${v.substring(1)}' : 'v$v';
   final base = apiBase ?? Uri.parse(kKsuReleasesApiBase);
   final baseStr = base.toString().replaceAll(RegExp(r'/+$'), '');
-  final uri = Uri.parse('$baseStr/${Uri.encodeComponent(tag)}');
+  // GitHub 取单个 Release 的端点：`/repos/{owner}/{repo}/releases/tags/{tag}`
+  // （注意有 `/tags/` 这一段；直接 `/releases/v3.3.2` 会 404）
+  final uri = Uri.parse('$baseStr/tags/${Uri.encodeComponent(tag)}');
   final resp =
       await _httpGet(uri, client: client, timeout: timeout, binary: false, maxBytes: 4 * 1024 * 1024);
   if (resp.status == 404) {

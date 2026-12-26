@@ -58,7 +58,12 @@
   `su -c id` = `u:r:ksu:s0`、`ksud debug info` version 32767 / uapi 7、`ksud feature get shell_su_adb_only`
   Value 0 + `Forced: by boot config`、管理器设置页「此功能已被启动配置强制指定」；
   详见 `docs/07-ksu-332-adaptation.md`（证据：`/data/local/tmp/rk/ksu_load.log`、`rk98260_p1226_221343.log`）。
-  **新流程（管理器版本→GitHub 获取/上传/cache/syms 自动生成/APK 提取）待真机验证**。
+  **新流程真机验证（2026-12-27，MLY-AN00 / 6.12.58，98260 路线，干净 boot）✅**：首次无缓存启动弹窗（取消后
+  再点开始再弹）、GitHub 获取进度条 + 校验 + 缓存命中、管理器与缓存不一致弹窗 + 旧缓存清理、SAF 本地上传、
+  syms 242 UND/245 行、ksud/libadbroot 从管理器 APK 提取（md5 `76f80f27…` / `dcbc30e5…`）、98260 attempt 1 命中（43s）、
+  `PATCHED=242 MISSING=0`、`su -c id` = `u:r:ksu:s0`、`ksud debug info` version 32767 / uapi 7、
+  `shell_su_adb_only` = 0 `Forced: by boot config`；真机发现并修复：GitHub API 漏 `/tags/`（404）与建议卡不刷新；
+  详见 `docs/07-ksu-332-adaptation.md` §13.2。
 
 - **修复：98260 路线没有过温度闸；温度闸改为两条路线共用的统一预检**：`_cooldownGate()` 移到共享的
   `_preflight()` 末尾调用一次（env 预检，两条路线都会走到，与 `requireManager` 无关），**预检通过后才开始跑链**；

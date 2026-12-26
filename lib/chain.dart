@@ -993,6 +993,8 @@ class RootChain extends ChangeNotifier {
     ksuTemplateStatus = status;
     ksuTemplateError = error;
     ksuTemplateProgress = null;
+    // 模板状态变了：刷新建议卡（否则刚就绪/刚失败后建议还是旧的）
+    if (!running) _advice();
     notifyListeners();
   }
 
