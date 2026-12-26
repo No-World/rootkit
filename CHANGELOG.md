@@ -2,6 +2,24 @@
 
 ## 未发布
 
+- **修复（§178）：98260 退出口 panic——同一处重启两回（pending 僵尸 + 成功收尸误清标记）**：
+  根因是 `rk98260` 的 pending 僵尸标记被成功收尸误清（本应进常驻 park 却直接退出）⇒ 僵尸 reparent 给 init
+  ⇒ init `wait4` 收尸 ⇒ `cleanup_timerqueue → rb_erase(stale node)` ⇒ panic 重启；App 侧三处配套：
+  - **不再下发 `HOLD_MAX_S=20`**（`lib/chain98260_env.dart`）：有 pending 僵尸时它会让 park 分支 20s 后
+    `_exit(0)` 把僵尸交给 init 收尸；不下发 ⇒ rk98260 默认 0（不超时退出）；
+  - **成功判定改成 live reader**（`_run98260Chain`）：读到 `SUCCESS` + `ksu_load.log` 全绿即认定完成
+    （`is98260LiveSuccess` / `is98260LiveFinished`，`C98260Ksu.allGreen`），**不再等 `ShizukuShell.run` 返回**
+    （有 pending 僵尸时 rk98260 常驻 park，启动命令要等到 Shizuku 超时 33 分钟才返回）；`r.code == -9`
+    时**不 pkill**；`FAIL` 行也立即收尾，不让失败发挂到超时；
+  - **有 pending 僵尸时拒绝 `pkill -9 -x rk98260`**（`stop()` / `cleanupAfterSuccess()`）：
+    解析 `rk98260_<TAG>.log` 的 `[uaf] ★ 登记 pending 僵尸 pid=…` / `僵尸保留 pid=…` / `[hold] … pending=N`
+    （`hasPendingZombie` / `chain98260HasPendingZombie`）；有则保留 park、提示直接重启设备（cleanup 仍删落盘件）。
+  - **资产同步**：`assets/98260/rk98260.gz` 换成 §178 修后的新二进制（解压后 1,083,752 B，md5
+    `09d5ba57df75ac44b585b2b74a065236`；替换 v1.1.0 的 `5d045302…`）——pending 僵尸台账、成功收尸不再误清、
+    `pending_any()` 时忽略 `HOLD_MAX_S`（双保险）；测试钉死解压长度与新日志字符串。
+  - 测试：`test/chain98260_log_test.dart` 新增 §178 组（pending 僵尸识别 / `ksu.allGreen` / live 完成与成功判据 /
+    grace 兜底）；`test/chain98260_env_test.dart` 断言 `HOLD_MAX_S` 不下发 + 资产是新二进制。
+    文档：`docs/06-cve-2026-98260-route.md` §2 / §3 / §4.1.1 / §6 同步。
 - **★ KernelSU LKM 模板改为「跟本机管理器版本走」**（PR #24；替换原来「写死 v3.3.2 + 严格匹配 3.3.2/32767」）：
   - **读管理器版本**：`_queryKsuInfoShell` 一次读 `dumpsys package me.weishu.kernelsu` 的 versionName
     （`normalizeKsuVersionName` 去 Honor 的 `v` 前缀）+ versionCode（`parseKsuVersionCode`）、`pm path`、
