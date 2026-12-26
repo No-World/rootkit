@@ -42,7 +42,11 @@
   新增 `scripts/ksu98260_syms.py`；`docs/07-ksu-331-adaptation.md` 改写为 `docs/07-ksu-332-adaptation.md`；
   同步 README、`docs/01` §6/§6.1、`docs/02`、`docs/03`、`docs/05`、`docs/06`、`third_party/kernelsu/*`；
   `scripts/prepare_assets.{sh,_98260.sh}` 更新到 v3.3.2。
-- **真机验证**：见 `docs/07-ksu-332-adaptation.md` §7（记录于 PR 更新）。
+- **真机验证（2026-12-26，MLY-AN00 / 6.12.58，98260 路线）**：全部通过 —— 管理器升级 v3.3.2（32767）后，
+  版本严格预检 `[pre] ✓ …一致`、资产 md5 比对生效、`KSU_FINIT ok=1 params=[allow_shell=1 force_feature=shell_su_adb_only:0]`、
+  `PATCHED=242 MISSING=0`、`su -c id` = `u:r:ksu:s0`、`ksud debug info` version 32767 / uapi 7、
+  `ksud feature get shell_su_adb_only` Value 0 + `Forced: by boot config`、管理器设置页「此功能已被启动配置强制指定」；
+  详见 `docs/07-ksu-332-adaptation.md` §7（证据：`/data/local/tmp/rk/ksu_load.log`、`rk98260_p1226_221343.log`）。
 
 ## v1.1.0 — 2026-12-26 — CVE-2026-98260 独立路线 · 64560 优化与延迟 panic 修复 · 日志与设置页改进
 

@@ -111,3 +111,48 @@
   改 `lib/version.dart` 的 4 个常量与 `lib/ksu_version_gate.dart` 文案、更新 `docs/01` 与 `third_party/kernelsu/` 的
   NOTICE/SHA256SUMS/源码，并用离线表跑 `ksupatch` / host `rk98260_kopatch` 确认 missing=0。
 - **真机验证**（MLY-AN00 / 6.12.58，管理器升级到 v3.3.2 / 32767）：见 §7（记录实测结果）。
+
+## 7. 真机验证（2026-12-26，MLY-AN00 / 6.12.58 · 98260 路线）
+
+> 设备 HONOR MLY-AN00（`6.12.58-android16-6-g3a7ac1674240-abogki541502914-4k`），
+> boot `869f172c-b6ab-4d47-b1fa-e9eb1937880b`，跑前 `getenforce=Enforcing`、`kernelsu=0`、`load≈21`；
+> 管理器升级到 **v3.3.2（versionCode 32767）**；debug APK `com.noworld.rootkit.debug` v1.1.0-prtest
+> （本地 `PR_TEST_BUILD=1 flutter build apk --release --target-platform android-arm64` 构建，
+> md5 `b8a38d95c911e2e6642546050457dc7d`，23.7MB），路线 **98260**（App 状态条 `CVE-2026-98260`）。
+
+### 7.1 结果：✅ 全部通过
+
+| 验证项 | 实测 |
+|---|---|
+| 版本严格预检（管理器） | App 日志：`[pre] KernelSU 管理器：已安装 v3.3.2（32767）（本模板只支持 v3.3.2 / 32767）` → `[pre] ✓ KernelSU 管理器 v3.3.2（versionCode 32767）与模板 KernelSU v3.3.2（versionCode 32767） 一致` |
+| 资产 md5 比对（部署） | `[98260] rk98260 已存在且 md5 一致（1058KB）跳过写入` 等同型；`module.ko 内容有变化（md5 4afc34b2… → 784c3947…）⇒ 重写`（每轮随机模块名导致内容变，如实重写） |
+| 下发 `KSU_FORCE_FEATURES` | App 日志：`[98260] 启动：TAG=p1226_221343 ... KSU_FORCE_FEATURES=shell_su_adb_only:0`；设备 `ksu_load.log`：`KSU_FINIT ok=1 rc=0 errno=0 params=[allow_shell=1 force_feature=shell_su_adb_only:0]` |
+| 新 3.3.2 模板 patch | `ksu_load.log`：`KSU_SLIDE kallsyms_printk=0xffffffebdfb2c944 syms_printk=0xffffffc08012c944 slide=0x2b5fa00000` → `PATCHED=242 MISSING=0 REPAIRED=0 VERMAGIC=6.12.58-android16-6-g3a7ac1674240-abogki541502914-4k SMP preempt mod_unload modversions aarch64` → `KO_PATCH_RC=0` |
+| KSU 装载（§177 install 全套） | `KSU_FINIT ok=1 rc=0 errno=0`、`KSU_MODS=1`、`KSU_MODE=install SU_ENABLE=1 KSU_STEPS=install,feature,post-fs-data,service,boot-completed,sepolicy,resetprop,initrc,su`；`KSU_INSTALL_RC=0 / KSU_FEATURE_RC=0 / KSU_PFD_RC=0 / KSU_SVC_RC=0 / KSU_BC_RC=0 / KSU_SEPOLICY_RC=0×2 / KSU_RESETPROP_RC=0 / KSU_INITRC_RC=0 / SU_ID_RC=0 / SU_CTX_RC=0` |
+| 运行日志 | `rk98260_p1226_221343.log`：`attempt 2 达成（enforce=0）` → `*** STOP_ON_KSU: kernelsu 已在 /proc/modules ⇒ 停手 ***` → `SUCCESS`；`/proc/modules`：`kernelsu 253952 1 - Live 0xffffffebe4568000 (O)` + `pwnv 8192 0 [permanent], Live` |
+| `su` 验证 | `su -c id` = `uid=0(root) gid=0(root) groups=0(root) context=u:r:ksu:s0`；`SU_ID_RC=0`、`SU_CTX_RC=0` |
+| 内核侧版本/协议核对 | `/data/adb/ksud debug info`：`version: 32767`、`flags: 0x5`、`uapi_version: 7`、`features: 0x7`、`lkm: true`、`bundled: false`、`late_load: true`、`runtime_mode: late-load`（与 `lib/ksu_version_gate.dart` 期望一致） |
+| `shell_su_adb_only` 被强制关 | `/data/adb/ksud feature get shell_su_adb_only`：`Feature: shell_su_adb_only (6)` / `Value: 0` / `Status: disabled` / `Forced: by boot config`；`feature check shell_su_adb_only` = `forced` |
+| 管理器 UI | 主页：`工作中 [越狱模式]`、`版本：32767-7`、`自定义`、`管理器版本 v3.3.2 (32767-7)`、SELinux `强制执行`；设置页：`限制 Shell 仅可通过 ADB 获取 Root` → `此功能已被启动配置强制指定` |
+| App 最终状态 | `100%, 状态：已越狱成功（无需操作） · CVE-2026-98260 · Enforcing · KSU 已加载 · 管理器 已装 · su ✓ · 资产 9/9` |
+
+### 7.2 证据路径
+
+- 设备：`/data/local/tmp/rk/ksu_load.log`（6927 B，2026-12-26 22:14）、
+  `/data/local/tmp/rk/rk98260_p1226_221343.log`（36675 B，2026-12-26 22:15）、
+  `/data/local/tmp/rk/finit.log`；
+  App 日志：`/data/user/0/com.noworld.rootkit.debug/files/app.log`（root 可读；含 `[pre] ✓ …一致`、
+  资产 md5 日志、`KSU_FORCE_FEATURES=shell_su_adb_only:0` 与 98260 进度）；
+  副本拉回本地：`C:\Users\NoWorld\AppData\Local\Temp\ksu_load_verified.log`、
+  `rk98260_verified.log`。
+- 设备最终状态：boot `869f172c…`、Enforcing、`kernelsu 253952 1 - Live` + `pwnv` 在位、`su -c id` = `u:r:ksu:s0`；
+  已停掉残留 `rk98260` 进程与 debug App/管理器 UI，保留 KSU 状态与日志。
+
+### 7.3 说明（不是产品问题）
+
+- 更早一次 98260 尝试（boot `a514e259`，TAG `p1226_220809`）在 attempt 2/3 出现
+  `[judge] got 来自 sh-20567 / dp_refill_threa-6208`（外来进程抢页）并在 attempt 4 后 panic：
+  `sh-20567` 是我在运行期间执行 `adb shell` / `uiautomator dump` / `logcat` 引入的干扰（违反 98260 运行期静默纪律）。
+  之后按「开跑后全程零 adb 命令」重测（boot `869f172c`，`p1226_221343`）attempt 2 即成功。
+- 本轮按 owner 要求只真机验证 **98260 路线**；v3.3.2 模板在 64560 路线（ksupatch + ml2 回退路径）未重新真机跑
+  （此前 v3.3.1 下 64560 曾跑过 ①–③ 并在 ④ phase2 panic，属 64560 已知概率面；模板符号已离线核对 242/242）。
