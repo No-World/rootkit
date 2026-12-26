@@ -129,6 +129,10 @@ cp android/key.properties.example android/key.properties    # 填自己的 keyst
   | **98260**（新，独立路线） | ONE_SHOT 一发全链：一次 UAF → uid0+enforce=0+cap16 → 当场 slide/ko_patch → finit(module.ko) → finit(KernelSU) → ksud → su = `u:r:ksu:s0` | App 真机验证 2026-12-25 **attempt 1/30 一发全链成功**（lab 5/5）；详见 [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md) |
   98260 只验证过 `6.12.58-android16-6-g3a7ac1674240-abogki541502914` 这个内核；运行期间 **不要跑 `adb shell` 轮询**
   （§176：外来分配会抢走目标页），要求干净 boot（Enforcing、load ≤ 25、无 kernelsu）。切回 64560 即恢复原链。
+  98260 与 64560 一样在开跑前走温度闸（选项→温度闸强度，默认中等：>44°C 等温、最多 3 分钟，
+  等满仍 >55°C 放弃并写清原因；两条路线共用共享预检 `_preflight()` 里的一次检查，**预检通过后才开始跑链**，
+  链内与运行期间绝不调用），开跑温度会记进 98260 日志
+  （`[98260] 开跑温度 xx.x°C，来源 /sys/class/thermal/thermal_zone0/temp`）。
   **状态监控（状态条最前面）会直接显示当前用的 CVE 号**：`CVE-2026-64560` / `CVE-2026-98260`
   （选项里路线说明也带 CVE 编号）。
 - **打开 App 会先探测现状**（Shizuku 授权后自动执行，无需点开始）：顶部显示
@@ -173,8 +177,8 @@ cp android/key.properties.example android/key.properties    # 填自己的 keyst
   失败主要是"命中后落位失败 → 内核 panic 重启"，统计上约 **10–30%**。
   > 关于温度：网上常见"越热越差"的说法，**本项目自己的数据不支持**——
   > 179 发里 15 次 panic 全部发生在 ≤34°C，≥35°C 的 32 发没有 panic。
-  > 但温度样本没有随机化（存在混杂），所以仍保留保守的温度闸（见选项「温度闸强度」），
-  > 只是它属于经验措施，不是被数据证明的结论。
+  > 但温度样本没有随机化（存在混杂），所以仍保留保守的温度闸（见选项「温度闸强度」；
+  > 64560 / 98260 两条路线都在共享预检里过这道闸，预检通过后才开始跑链），只是它属于经验措施，不是被数据证明的结论。
 - panic 重启后需 `pm install -r` 重装（APK 常驻 `/data/local/tmp/rk_latest.apk`，约 30 秒），然后重跑。
 - 命中率还受屏幕/射频影响（App 每轮前会自动点屏 + 开飞行模式）；
 - permissive 零写会清掉 `selinux_state.initialized`，本链用 pwn4 模块在拿到 root 后恢复；
