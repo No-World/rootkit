@@ -55,7 +55,7 @@ class RootKitApp extends StatelessWidget {
 /// 主界面骨架：只留「链」的生命周期（Shizuku 轮询、冷却计时、启动收尾）+ 顶部/底部条，
 /// 其余按职责分在各文件：
 ///   · ui/header.dart          头部状态卡 / 健康条 / 建议卡
-///   · ui/log_panel.dart       日志卡 + 全屏日志 + 历史日志 + copyLogs / logIsAtBottom
+///   · ui/log_panel.dart       日志卡 + 全屏日志 + 历史日志 + copyLogs / logIsAtBottom / LogFollowState
 ///   · ui/settings_sheet.dart  选项页
 ///   · ui/dialogs/*            成功 / 更新 / 校准 / 免责声明 / 阶段 / 重启确认
 ///   · ui/app_links.dart       GitHub 链接

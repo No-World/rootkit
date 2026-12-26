@@ -12,6 +12,91 @@ import '../version.dart';
 bool logIsAtBottom(double pixels, double maxScrollExtent, {double threshold = 24}) =>
     maxScrollExtent <= 0 || pixels >= maxScrollExtent - threshold;
 
+/// 日志面板的跟随 / 未读状态（纯逻辑，单测用）。
+///
+/// - 贴底 ⇒ [follow] 为 true：新日志自动滚到底，不显示气泡；
+/// - 用户往上翻 / 新内容布局前已不在底部 ⇒ [follow] 为 false：停住不动，显示气泡：
+///   - 没有新日志 ⇒ 灰气泡「回到底部 ↓」（[showNewLogsBubble] == false）；
+///   - 离开底部之后有新日志到达 ⇒ 绿气泡「新日志 ↓」（[showNewLogsBubble] == true）；
+/// - 用户手动滚回底部，或点气泡 ⇒ 恢复 [follow] 为 true 并清掉未读标记。
+class LogFollowState {
+  bool _follow = true;
+  bool _hasUnseen = false;
+  int _seenCount = 0;
+
+  /// 是否贴底自动跟随（false 时显示气泡）
+  bool get follow => _follow;
+
+  /// 离开底部之后是否确实有新日志到达
+  bool get hasUnseen => _hasUnseen;
+
+  /// 不在底部时始终显示气泡（绿「新日志 ↓」或灰「回到底部 ↓」）
+  bool get showBubble => !_follow;
+
+  /// 显示绿色的「新日志 ↓」气泡：不在底部 且 离开底部后确实有新日志
+  bool get showNewLogsBubble => !_follow && _hasUnseen;
+
+  /// 离开底部时已经看到的日志条数（未读 = 当前条数 - 它）
+  int get seenCount => _seenCount;
+
+  /// chain 通知（新日志 / 状态变化）时调用；返回 UI 可见状态（follow/hasUnseen）是否变化。
+  ///
+  /// [atBottom] 必须在**新内容布局之前**判断（此时 pixels/maxScrollExtent 还是旧内容）；
+  /// [logCount] 是本次通知后的日志条数。
+  bool onLogsChanged({required bool atBottom, required int logCount}) {
+    final beforeFollow = _follow;
+    final beforeUnseen = _hasUnseen;
+    if (atBottom) {
+      _follow = true;
+      _hasUnseen = false;
+      _seenCount = logCount;
+    } else {
+      _follow = false;
+      if (logCount < _seenCount) {
+        // 日志被清空/重置：基准跟着回退
+        _seenCount = logCount;
+        _hasUnseen = false;
+      } else if (logCount > _seenCount) {
+        _hasUnseen = true;
+      }
+    }
+    return _follow != beforeFollow || _hasUnseen != beforeUnseen;
+  }
+
+  /// 滚动位置变化（用户拖动 / 惯性 / 滚回底部）时调用；返回 UI 可见状态是否变化。
+  ///
+  /// - 贴底：恢复跟随并清掉未读（用户已经看到全部日志）；
+  /// - 离开底部：停止跟随；若刚从贴底离开，把此刻的日志条数记为已读基准，
+  ///   之后新增的日志才算未读（已在底部之外时滚动不会清掉已有的未读标记）。
+  bool onScroll({required bool atBottom, required int logCount}) {
+    final beforeFollow = _follow;
+    final beforeUnseen = _hasUnseen;
+    if (atBottom) {
+      _follow = true;
+      _hasUnseen = false;
+      _seenCount = logCount;
+    } else {
+      if (_follow) {
+        // 刚从贴底离开：此刻的日志都已看到
+        _seenCount = logCount;
+        _hasUnseen = false;
+      }
+      _follow = false;
+    }
+    return _follow != beforeFollow || _hasUnseen != beforeUnseen;
+  }
+
+  /// 点气泡（「回到底部 ↓」/「新日志 ↓」）：恢复自动跟随并清掉未读。
+  bool jumpToBottom(int logCount) {
+    final beforeFollow = _follow;
+    final beforeUnseen = _hasUnseen;
+    _follow = true;
+    _hasUnseen = false;
+    _seenCount = logCount;
+    return _follow != beforeFollow || _hasUnseen != beforeUnseen;
+  }
+}
+
 /// 一键复制：把「版本 + 设备现状 + 阶段结果 + 日志」一起复制
 ///
 /// 只复制日志时，别人拿到截图/文本不知道你跑的是哪个版本、卡在哪个阶段；
@@ -44,10 +129,12 @@ Future<void> copyLogs(BuildContext ctx, RootChain chain, List<String> lines,
   );
 }
 
-/// 日志面板：日志卡（贴底自动跟随 + 「新日志 ↓」）/ 全屏日志 / 历史日志
+/// 日志面板：日志卡（贴底自动跟随 + 「回到底部 ↓」/「新日志 ↓」气泡）/ 全屏日志 / 历史日志
 ///
-/// 自己监听 [chain]：新日志到达时，先看滚轮是不是还贴底（在**新内容布局之前**看），
-/// 贴底才跟随滚到底，用户往上翻过就停住。这样翻看旧日志时不会被反复拽回底部。
+/// 自己监听 [chain] 与日志滚动：新日志到达时，先看滚轮是不是还贴底（在**新内容布局之前**看），
+/// 贴底才跟随滚到底，用户往上翻过就停住；不在底部时始终显示气泡（只是上翻 ⇒ 灰「回到底部 ↓」，
+/// 离开后确实有新日志 ⇒ 绿「新日志 ↓」）；用户手动滚回底部（或点气泡）即恢复跟随并清未读。
+/// 这样翻看旧日志时不会被反复拽回底部。
 class LogPanel extends StatefulWidget {
   const LogPanel({super.key, required this.chain});
 
@@ -63,8 +150,12 @@ class _LogPanelState extends State<LogPanel> {
   final ScrollController _logScroll = ScrollController();
 
   /// 日志是否「贴底自动跟随」（终端式）：贴底 ⇒ 新日志自动滚到底；用户往上翻 ⇒ 停住不动。
-  bool _logFollow = true;
+  final LogFollowState _logState = LogFollowState();
   static const double _logFollowThreshold = 24; // px：距底部 ≤ 这个值算「贴底」
+
+  /// 正在做「贴底跟随」的 jumpTo：期间滚动事件里的「不在底部」只是新内容把高度撑大，
+  /// 不能当成用户上翻把跟随关掉（等 post-frame jumpTo 完成即可）。
+  bool _pendingFollowJump = false;
 
   RootChain get chain => widget.chain;
 
@@ -72,11 +163,13 @@ class _LogPanelState extends State<LogPanel> {
   void initState() {
     super.initState();
     chain.addListener(_onChange);
+    _logScroll.addListener(_onLogScroll);
   }
 
   @override
   void dispose() {
     chain.removeListener(_onChange);
+    _logScroll.removeListener(_onLogScroll);
     _logScroll.dispose();
     super.dispose();
   }
@@ -84,28 +177,48 @@ class _LogPanelState extends State<LogPanel> {
   void _onChange() {
     if (!mounted) return;
     // 终端式自动滚动：在**新内容布局之前**看当前位置是不是贴底（此时 position/max 还是旧内容）——
-    // 贴底 ⇒ 继续跟随；用户往上翻过 ⇒ 不再动它（等用户滚回底部或点「新日志 ↓」）。
-    if (_logScroll.hasClients) {
-      final p = _logScroll.position;
-      _logFollow = logIsAtBottom(p.pixels, p.maxScrollExtent,
-          threshold: _logFollowThreshold);
-    }
-    setState(() {});
+    // 贴底 ⇒ 继续跟随；用户往上翻过 ⇒ 不再动它（等用户滚回底部或点「跳到底部 ↓」）。
+    final atBottom = !_logScroll.hasClients ||
+        logIsAtBottom(
+            _logScroll.position.pixels, _logScroll.position.maxScrollExtent,
+            threshold: _logFollowThreshold);
+    setState(() {
+      _logState.onLogsChanged(
+          atBottom: atBottom, logCount: chain.logs.length);
+    });
+    if (!_logState.follow) return;
+    _pendingFollowJump = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pendingFollowJump = false;
       // 只在贴底时跟随：不在底部时不要拽回去（旧行为：每次通知都 jumpTo(max) → 翻看被拉走）
-      if (!_logFollow) return;
+      if (!mounted || !_logState.follow) return;
       if (_logScroll.hasClients) {
         _logScroll.jumpTo(_logScroll.position.maxScrollExtent);
       }
     });
   }
 
-  /// 点「新日志 ↓」：滚到底并恢复自动跟随
+  /// 滚动位置变化（实时）：
+  /// - 离开底部 ⇒ 立刻显示气泡（灰「回到底部 ↓」/ 绿「新日志 ↓」）；
+  /// - 手动滚回底部 ⇒ 立刻隐藏气泡、恢复自动跟随并清未读。
+  void _onLogScroll() {
+    if (!mounted || !_logScroll.hasClients) return;
+    final p = _logScroll.position;
+    final atBottom = logIsAtBottom(p.pixels, p.maxScrollExtent,
+        threshold: _logFollowThreshold);
+    // 新内容刚布局完、跟随用的 jumpTo 还没跑：此时的「不在底部」是内容变长造成的，别关跟随。
+    if (_pendingFollowJump && !atBottom) return;
+    final changed =
+        _logState.onScroll(atBottom: atBottom, logCount: chain.logs.length);
+    if (changed) setState(() {}); // 只在可见状态变化时重建
+  }
+
+  /// 点气泡（「回到底部 ↓」/「新日志 ↓」都一样）：滚到底、恢复自动跟随并清未读
   void _jumpLogToBottom() {
+    setState(() => _logState.jumpToBottom(chain.logs.length));
     if (_logScroll.hasClients) {
       _logScroll.jumpTo(_logScroll.position.maxScrollExtent);
     }
-    setState(() => _logFollow = true);
   }
 
   Future<void> _showPrevLog() async {
@@ -278,8 +391,10 @@ class _LogPanelState extends State<LogPanel> {
                     ),
                   ),
                 ),
-                // 用户往上翻、不在底部时：不自动滚，显示一颗「新日志 ↓」点回底部并恢复跟随
-                if (!_logFollow)
+                // 不在底部时始终显示气泡（两种状态都可点回底部并恢复跟随）：
+                //   灰「回到底部 ↓」= 只是上翻、没有新日志；
+                //   绿「新日志 ↓」  = 离开底部之后有新日志到达。
+                if (_logState.showBubble)
                   Positioned(
                     right: 12,
                     bottom: 10,
@@ -289,7 +404,9 @@ class _LogPanelState extends State<LogPanel> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 9, vertical: 4),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF2E7D6B),
+                          color: _logState.hasUnseen
+                              ? const Color(0xFF2E7D6B)
+                              : const Color(0xFF3A4045),
                           borderRadius: BorderRadius.circular(12),
                           boxShadow: const [
                             BoxShadow(
@@ -299,8 +416,9 @@ class _LogPanelState extends State<LogPanel> {
                             ),
                           ],
                         ),
-                        child: const Text('新日志 ↓',
-                            style: TextStyle(
+                        child: Text(
+                            _logState.hasUnseen ? '新日志 ↓' : '回到底部 ↓',
+                            style: const TextStyle(
                                 fontSize: 10.5, color: Colors.white)),
                       ),
                     ),
