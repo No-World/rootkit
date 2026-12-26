@@ -45,6 +45,14 @@ enum TempGate {
       i >= 0 && i < TempGate.values.length ? TempGate.values[i] : TempGate.normal;
 }
 
+/// 温度闸单轮判定（纯函数结果，离线可测）：
+///   · skip       —— 读数异常（0/超范围）⇒ 跳过温度闸
+///   · wait       —— 高于档位上限 ⇒ 等 10s 再测
+///   · passOk     —— 40°C–上限 之间：可用，打日志后开打
+///   · passBest   —— 等候后降到 ≤40°C：最佳，打日志
+///   · passSilent —— 首轮就 ≤40°C：本来就冷，不打日志
+enum TempGateStep { skip, wait, passBest, passOk, passSilent }
+
 /// 阶段 ID。64560 路线用前 8 个；98260 路线是全链一发（ONE_SHOT），
 /// 用 `env → uaf → cap16 → ksu → verify` 这 5 个。
 enum StageId {
@@ -2618,6 +2626,32 @@ class RootChain extends ChangeNotifier {
   /// 温度分档（UI 与日志共用）：0=最佳 1=可用 2=偏高
   static int tempTier(int mC) => mC <= _tempBestMc ? 0 : (mC <= _tempOkMc ? 1 : 2);
 
+  /// 温度闸单轮判定（纯函数，离线单测覆盖档位/边界）：
+  ///   rawMc==0 ⇒ skip；rawMc>limitMc ⇒ wait；rawMc>40000 ⇒ passOk；
+  ///   rawMc≤40000 且 round>0 ⇒ passBest；round==0 ⇒ passSilent。
+  /// 注意边界与旧实现一致：恰在 limitMc（如 normal 44.0°C）不开等，
+  /// 高 1m℃（44.1°C）才 wait；等满后的放弃线也按「严格大于 abortMc」。
+  static TempGateStep tempGateStep(int rawMc,
+      {required int limitMc, required int round}) {
+    if (rawMc == 0) return TempGateStep.skip;
+    if (rawMc > limitMc) return TempGateStep.wait;
+    if (rawMc > _tempBestMc) return TempGateStep.passOk;
+    return round > 0 ? TempGateStep.passBest : TempGateStep.passSilent;
+  }
+
+  /// 等满 tries 轮后的放弃判定（纯函数）：仍严格大于 abortMc ⇒ 放弃本轮
+  static bool tempGateAbort(int rawMc, {required int abortMc}) =>
+      rawMc > abortMc;
+
+  /// 98260 开跑温度日志行（纯函数，离线可测）：
+  ///   `[98260] 开跑温度 38.5°C（<zoneName>，来源 /sys/class/thermal/thermal_zone0/temp）`
+  /// 读数异常（≤0）时明说未知，不伪装成 0.0°C。
+  static String format98260StartTempLog(int mc, {String zoneName = 'zone0'}) {
+    if (mc <= 0) return '[98260] 开跑温度未知（$_tempPath 读数异常）';
+    return '[98260] 开跑温度 ${(mc / 1000).toStringAsFixed(1)}°C'
+        '（$zoneName，来源 $_tempPath）';
+  }
+
   /// 三档温度闸。数值来自真机实测：
   /// 冷机 25–32°C 落位 80% / panic 7%；≥50°C 落位 42% / 频繁重启；
   /// 84–88°C 仍能命中但整发崩掉的比例明显上升 ⇒ 温度是概率打击。
@@ -2625,6 +2659,8 @@ class RootChain extends ChangeNotifier {
 
   /// [relaxed] 用于 phase1/phase2：实测 P1/P2 在 37–42°C 也是一发命中，
   /// 没必要按用户档位长等；这里只挡真正过热的（>48°C 才等、60s 封顶、>58°C 放弃）。
+  /// 64560 路线在每发开打前调用；98260 路线在 _run98260Chain 里 rk98260 启动前调用一次
+  /// （运行期间严禁调用：§176 要求零 adb/spawn）。
   Future<void> _cooldownGate({bool relaxed = false}) async {
     if (optTempGate == TempGate.off) {
       if (!relaxed) _log('[temp] 温度闸已关闭（选项）⇒ 不等温直接开打');
@@ -2636,30 +2672,31 @@ class RootChain extends ChangeNotifier {
     for (var i = 0; i < tries; i++) {
       final zoneName = readTempZoneName();
       final raw = readTempMc();      // 直读文件，不 spawn shell
-      if (raw == 0) {
+      final step = tempGateStep(raw, limitMc: limitMc, round: i);
+      if (step == TempGateStep.skip) {
         if (i == 0) _log('[temp] 读数异常 ⇒ 跳过温度闸');
         return;
       }
       health['T'] = '$raw';
       notifyListeners();
       final c = (raw / 1000).toStringAsFixed(1);
-      if (raw > limitMc) {
+      if (step == TempGateStep.wait) {
         _log('[temp]（${optTempGate.title}档）机身 ${c}°C（$zoneName）偏高（>${limitMc ~/ 1000}°C），等 10s 降温'
             '（第 ${i + 1}/$tries 次）');
         await ShizukuShell.run('input keyevent 224 2>/dev/null');
         await _sleep(10000);
         continue;
       }
-      if (raw > _tempBestMc) {
+      if (step == TempGateStep.passOk) {
         _log('[temp] 机身 ${c}°C（$zoneName）可用（${_tempBestMc ~/ 1000}–${limitMc ~/ 1000}°C），开打');
-      } else if (i > 0) {
+      } else if (step == TempGateStep.passBest) {
         _log('[temp] ${c}°C（$zoneName）最佳（≤40°C），开打');
       }
       return;
     }
     final raw2 = readTempMc();
     final c2 = (raw2 / 1000).toStringAsFixed(1);
-    if (raw2 > abortMc) {
+    if (tempGateAbort(raw2, abortMc: abortMc)) {
       _log('[temp] ✗（${optTempGate.title}档）等满 ${tries * 10 ~/ 60} 分钟仍有 ${c2}°C'
           '（>${abortMc ~/ 1000}°C）⇒ 放弃本轮');
       lastError = '机身 ${c2}°C 持续降不下来（${optTempGate.title}档上限 ${abortMc ~/ 1000}°C）：'
@@ -3153,6 +3190,25 @@ class RootChain extends ChangeNotifier {
       _log('[98260] 触发段已跳过（${skipReason[StageId.uaf] ?? 'KernelSU 已加载'}）⇒ 直接 su 验证');
       await _run98260Verify();
       return;
+    }
+    // ★ 开跑前温度闸：与 64560 共用同一个 _cooldownGate()（optTempGate 档位、[temp] 日志、
+    //   health['T'] 更新、abort 文案完全一致）。必须在这里（env 预检完、rk98260 启动前）调：
+    //   98260 运行期间严禁 adb/spawn（§176：外来进程的 mm_page_alloc 会抢走刚 free 的目标页），
+    //   所以绝不能放进 rk98260 跑起来之后。
+    phase = '98260 开跑前温度闸';
+    notifyListeners();
+    await _cooldownGate();
+    if (_stop) {
+      _log('[98260] 温度闸未通过 ⇒ 本轮放弃，不启动 rk98260');
+      _stage(StageId.uaf, StageStatus.failed, detail: '温度闸未通过（机身过热）');
+      return;
+    }
+    // 开跑温度写进 98260 日志（直读 sysfs，不 spawn）：事后可把命中率/panic 与开跑温度关联
+    final openTempMc = readTempMc();
+    _log(format98260StartTempLog(openTempMc, zoneName: readTempZoneName()));
+    if (openTempMc > 0) {
+      health['T'] = '$openTempMc';
+      notifyListeners();
     }
     // 参数（§177 env 定稿）：ksuEnabled（默认开；关 ⇒ KSU_ENABLE=0 跳过整个 KSU 段）
     //                      suEnabled（默认开；关 ⇒ SU_ENABLE=0：不做 su 验证 + ksud feature set su_compat 0）

@@ -1,5 +1,17 @@
 # 变更记录
 
+## 未发布
+
+- **修复：98260 路线开跑前没接温度闸**：`_run98260Env` 预检/资产部署后、`_run98260Chain` 启动 `rk98260` 前
+  调用 `_cooldownGate()`（与 64560 同一个闸：用户档位 `optTempGate`，默认 normal —— >44.0°C 每 10s 一轮、
+  最多 3 分钟，等满仍 >55.0°C 放弃并写清 `lastError`；`[temp]` 日志 / `health['T']` 更新 / abort 文案一致）。
+  98260 运行期间**绝不调用**（§176 零 adb/spawn）；等温通过后把开跑温度写进 98260 日志：
+  `[98260] 开跑温度 xx.x°C（<zone>，来源 /sys/class/thermal/thermal_zone0/temp）`（直读 sysfs，不 spawn）。
+  温度闸放弃时不启动 `rk98260`，`_stop=true`、阶段 uaf 标记「温度闸未通过（机身过热）」。
+- **测试**：新增 `test/temp_gate_test.dart`（四档数值 / `fromIdx` 越界回退 / `tempGateStep` 与 `tempGateAbort`
+  边界 / `tempTier` 分档 / 98260 开跑温度日志格式）；`flutter test` 全绿、`flutter analyze` 无 error。
+  文档：`docs/02-architecture.md` §8、`docs/06-cve-2026-98260-route.md`、`README.md` 补温度闸覆盖范围。
+
 ## v1.1.0 — 2026-12-26 — CVE-2026-98260 独立路线 · 64560 优化与延迟 panic 修复 · 日志与设置页改进
 
 - **★ 新增：CVE-2026-98260 独立路线（`选项 → 路线` 可切 64560 / 98260）**（#17）：
