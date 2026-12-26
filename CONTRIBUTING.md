@@ -80,11 +80,11 @@ PR 模板可点选：`?template=bugfix.md` / `feature.md` / `adaptation.md` / `c
 
 ```bash
 git checkout main && git pull
-# 1) 改版本：pubspec.yaml 的 version: 1.0.18+10018 与 lib/version.dart 的 kAppVersion 同步改
+# 1) 改版本：pubspec.yaml 的 version: 1.1.0+10100 与 lib/version.dart 的 kAppVersion 同步改
 # 2) 写 CHANGELOG.md（新段在最上）
 # 3) 提交并走 PR 合并进 main（发版准备也走 PR）
 # 4) notes.md 末尾附「贡献者」段（只列 handle，不写各人做了什么）↓
-gh release create v1.0.18 --title "v1.0.18 —— ..." --notes-file notes.md
+gh release create v1.1.0 --title "v1.1.0 —— ..." --notes-file notes.md
 ```
 
 **Release notes 必须带贡献者名单**（上一条正式版到本次之间的提交作者，去重）：
@@ -92,7 +92,7 @@ gh release create v1.0.18 --title "v1.0.18 —— ..." --notes-file notes.md
 ```bash
 # 从 GitHub 自动生成的 notes 里只抽 handle（去重、排序）
 gh api repos/No-World/rootkit/releases/generate-notes \
-  -f tag_name=v1.0.18 -f previous_tag_name=v1.0.17 --jq .body \
+  -f tag_name=v1.1.0 -f previous_tag_name=v1.0.18 --jq .body \
   | grep -oE '@[A-Za-z0-9-]+' | sort -u
 ```
 
@@ -103,7 +103,7 @@ gh api repos/No-World/rootkit/releases/generate-notes \
 - @mayuxiao2021
 - @No-World
 
-**Full Changelog**: https://github.com/No-World/rootkit/compare/v1.0.17...v1.0.18
+**Full Changelog**: https://github.com/No-World/rootkit/compare/v1.0.18...v1.1.0
 ```
 
 - **发布 Release 才会构建签名包**：`build-release.yml` 由 `release: published` 触发，
