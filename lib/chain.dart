@@ -1352,7 +1352,7 @@ class RootChain extends ChangeNotifier {
     logs.clear();
     success = false;
     await initLogFile();
-    // 校准在「环境检查」完成资产部署之后执行（见 _runEnv 末尾），届时 koquery/BTF 已就位    _log('===== 新会话 ${DateTime.now().toString().substring(0, 19)} =====');
+    // 校准在「环境检查」完成资产部署之后执行（见 _run64560Env 末尾），届时 koquery/BTF 已就位    _log('===== 新会话 ${DateTime.now().toString().substring(0, 19)} =====');
     _loadStats();
     _advice();
     notifyListeners();
@@ -1419,27 +1419,27 @@ class RootChain extends ChangeNotifier {
         }
       }
 
-      await guarded(StageId.env, _runEnv, next: StageId.permissive);
+      await guarded(StageId.env, _run64560Env, next: StageId.permissive);
       if (!_stop && statusOkOrSkipped(StageId.env)) {
-        await guarded(StageId.permissive, _runPermissive, next: StageId.probe);
+        await guarded(StageId.permissive, _run64560Permissive, next: StageId.probe);
       }
       if (!_stop && (statusOkOrSkipped(StageId.permissive))) {
-        await guarded(StageId.probe, _runProbe, next: StageId.phase1);
+        await guarded(StageId.probe, _run64560Probe, next: StageId.phase1);
       }
       if (!_stop && (statusOkOrSkipped(StageId.probe))) {
-        await guarded(StageId.phase1, _runPhase1, next: StageId.phase2);
+        await guarded(StageId.phase1, _run64560Phase1, next: StageId.phase2);
       }
       if (!_stop && (statusOkOrSkipped(StageId.phase1))) {
-        await guarded(StageId.phase2, _runPhase2, next: StageId.root);
+        await guarded(StageId.phase2, _run64560Phase2, next: StageId.root);
       }
       if (!_stop && (statusOkOrSkipped(StageId.phase2))) {
-        await guarded(StageId.root, _runRoot, next: StageId.ksu);
+        await guarded(StageId.root, _run64560Root, next: StageId.ksu);
       }
       if (!_stop && (statusOkOrSkipped(StageId.root))) {
-        await guarded(StageId.ksu, _runKsu, next: StageId.verify);
+        await guarded(StageId.ksu, _run64560Ksu, next: StageId.verify);
       }
       if (!_stop && (statusOkOrSkipped(StageId.ksu))) {
-        await guarded(StageId.verify, _runVerify, next: StageId.verify);
+        await guarded(StageId.verify, _run64560Verify, next: StageId.verify);
       }
     } catch (e, st) {
       lastError = '$e';
@@ -1499,7 +1499,7 @@ class RootChain extends ChangeNotifier {
 
   // ---------------------------------------------------------------- 各阶段
 
-  Future<void> _runEnv() async {
+  Future<void> _run64560Env() async {
     _stage(StageId.env, StageStatus.running, detail: '检查 Shizuku…');
     // 上次 panic 遗留的设置快照：先把系统设置还原，再开始新一轮
     await restoreLeftoverOptions();
@@ -1723,7 +1723,7 @@ class RootChain extends ChangeNotifier {
     if (enf == 'Permissive' && !skipReason.containsKey(StageId.permissive)) {
       skipReason[StageId.permissive] = 'SELinux 已是 Permissive';
     }
-    assetsReady = asset >= 4; // 资产已在位：_runEnv 里跳过重复写入，但校准照跑
+    assetsReady = asset >= 4; // 资产已在位：_run64560Env 里跳过重复写入，但校准照跑
     if (mods > 0 && ksu == 0) {
       for (final id in const [
         StageId.env,
@@ -1894,7 +1894,7 @@ class RootChain extends ChangeNotifier {
     }
   }
 
-  Future<void> _runPermissive() async {
+  Future<void> _run64560Permissive() async {
     final s = _byId[StageId.permissive]!;
     _stage(StageId.permissive, StageStatus.running);
     phase = 'permissive';
@@ -2168,7 +2168,7 @@ class RootChain extends ChangeNotifier {
     return false;
   }
 
-  Future<void> _runProbe() async {
+  Future<void> _run64560Probe() async {
     _stage(StageId.probe, StageStatus.running);
     phase = '候选进程';
     for (var run = 0; run < 3 && !_stop; run++) {
@@ -2251,7 +2251,7 @@ class RootChain extends ChangeNotifier {
     return lg.out;
   }
 
-  Future<void> _runPhase1() async {
+  Future<void> _run64560Phase1() async {
     final s = _byId[StageId.phase1]!;
     _stage(StageId.phase1, StageStatus.running);
     phase = 'phase1 cap_bset';
@@ -2306,7 +2306,7 @@ class RootChain extends ChangeNotifier {
     _advice();
   }
 
-  Future<void> _runPhase2() async {
+  Future<void> _run64560Phase2() async {
     final s = _byId[StageId.phase2]!;
     _stage(StageId.phase2, StageStatus.running);
     phase = 'phase2 cap_effective';
@@ -2386,7 +2386,7 @@ class RootChain extends ChangeNotifier {
     return null;
   }
 
-  Future<void> _runRoot() async {
+  Future<void> _run64560Root() async {
     _stage(StageId.root, StageStatus.running, detail: '等模块加载…');
     phase = '加载模块';
     final v = await _pollVerdict('ROOT_OK', 90);
@@ -2900,7 +2900,7 @@ class RootChain extends ChangeNotifier {
     await _diagRoot('ksu');
   }
 
-  Future<void> _runKsu() async {
+  Future<void> _run64560Ksu() async {
     _stage(StageId.ksu, StageStatus.running, detail: '等候选进程自加载…');
     // 首选：候选进程已拿到全 caps，自己在 post_root 里跑 ksupatch + ml2（不依赖 root shell）
     for (var i = 0; i < 12; i++) {
@@ -2958,7 +2958,7 @@ class RootChain extends ChangeNotifier {
     _advice();
   }
 
-  Future<void> _runVerify() async {
+  Future<void> _run64560Verify() async {
     _stage(StageId.verify, StageStatus.running, detail: 'su 验证…');
     phase = '验证 su';
     // su 不一定在 PATH：KernelSU 的 su 由管理器放到 /data/adb/ksu/bin，
