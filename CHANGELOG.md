@@ -2,18 +2,19 @@
 
 ## 未发布
 
-- **修复：98260 路线开跑前没接温度闸**：`_run98260Env` 预检/资产部署后、`_run98260Chain` 启动 `rk98260` 前
-  调用 `_cooldownGate()`（与 64560 同一个闸：用户档位 `optTempGate`，默认 normal —— >44.0°C 每 10s 一轮、
-  最多 3 分钟，等满仍 >55.0°C 放弃并写清 `lastError`；`[temp]` 日志 / `health['T']` 更新 / abort 文案一致）。
-  98260 运行期间**绝不调用**（§176 零 adb/spawn）；等温通过后把开跑温度写进 98260 日志：
+- **修复：98260 路线没有过温度闸；温度闸改为两条路线共用的统一预检**：`_cooldownGate()` 移到共享的
+  `_preflight()` 末尾调用一次（env 预检，两条路线都会走到，与 `requireManager` 无关），**预检通过后才开始跑链**；
+  删掉链内调用（`_run98260Chain` 以及 64560 的 `_run64560Permissive` / `_run64560Phase1` / `_run64560Phase2`，
+  含 `relaxed` 参数与宽松档逻辑）。用户档位 `optTempGate` 默认 normal —— >44.0°C 每 10s 一轮、最多 3 分钟，
+  等满仍 >55.0°C 放弃（`_stop` + `lastError` 文案不变；env 阶段标 failed「温度闸未通过（机身过热）」，不启动链）；
+  `[temp]` 日志 / `health['T']` 更新照旧。98260 预检通过后、启动 `rk98260` 前仍打印开跑温度日志：
   `[98260] 开跑温度 xx.x°C（<zone>，来源 /sys/class/thermal/thermal_zone0/temp）`（直读 sysfs，不 spawn）。
-  温度闸放弃时不启动 `rk98260`，`_stop=true`、阶段 uaf 标记「温度闸未通过（机身过热）」。
 - **整理（纯重命名，不改行为）**：64560 路线 `_run*` 方法名统一加 `64560` 前缀，与 98260 路线对称：
   `_run64560Env` / `_run64560Permissive` / `_run64560Probe` / `_run64560Phase1` / `_run64560Phase2` /
   `_run64560Root` / `_run64560Ksu` / `_run64560Verify`（含调用点、注释与文档里的提及）。
-- **测试**：新增 `test/temp_gate_test.dart`（四档数值 / `fromIdx` 越界回退 / `tempGateStep` 与 `tempGateAbort`
+- **测试**：新增 `test/temp_gate_test.dart`（四档数值与等待时长 / `fromIdx` 越界回退 / `tempGateStep` 与 `tempGateAbort`
   边界 / `tempTier` 分档 / 98260 开跑温度日志格式）；`flutter test` 全绿、`flutter analyze` 无 error。
-  文档：`docs/02-architecture.md` §8、`docs/06-cve-2026-98260-route.md`、`README.md` 补温度闸覆盖范围。
+  文档：`docs/02-architecture.md` §8、`docs/06-cve-2026-98260-route.md`、`README.md` 同步「温度闸是两条路线共用的统一预检、预检通过后才开始跑链」设计。
 
 ## v1.1.0 — 2026-12-26 — CVE-2026-98260 独立路线 · 64560 优化与延迟 panic 修复 · 日志与设置页改进
 

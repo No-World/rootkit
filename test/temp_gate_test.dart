@@ -2,8 +2,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rootkit/chain.dart';
 
 /// 温度闸档位与边界逻辑（纯函数，离线）。
-/// 98260 路线开跑前与 64560 共用 `_cooldownGate()`；这里覆盖：
-///   · 四档数值（轻/中/重/关闭）与 `fromIdx` 越界回退
+/// 温度闸是两条路线共用的统一预检：`_preflight()` 末尾调一次 `_cooldownGate()`，
+/// 预检通过后才开始跑链（链内各阶段不再调用）；这里覆盖：
+///   · 四档数值与最长等待时长（轻 60s / 中 180s / 重 360s）及 `fromIdx` 越界回退
 ///   · 单轮判定 `tempGateStep` 的边界（44.0/44.1°C、40.0/40.1°C、读数 0）
 ///   · 等满后的放弃判定 `tempGateAbort`（55.0/55.1°C）
 ///   · `tempTier` 分档 与 98260 开跑温度日志格式
@@ -16,6 +17,13 @@ void main() {
       expect(g.tries, 18);
       expect(g.tries * 10, 180); // 3 分钟
       expect(g.abortMc, 55000);
+    });
+
+    test('各档最长等待时长与文案一致（轻 60s / 中 180s / 重 360s）', () {
+      expect(TempGate.light.tries * 10, 60);
+      expect(TempGate.normal.tries * 10, 180);
+      expect(TempGate.strict.tries * 10, 360);
+      expect(TempGate.off.tries, 0);
     });
 
     test('四档数值：轻/中/重/关闭', () {
@@ -46,7 +54,7 @@ void main() {
       expect(TempGate.fromIdx(99), TempGate.normal);
     });
 
-    test('默认档位是 normal（98260 与 64560 共用）', () {
+    test('默认档位是 normal（两条路线在共享预检里共用同一个闸）', () {
       expect(RootChain().optTempGate, TempGate.normal);
     });
   });

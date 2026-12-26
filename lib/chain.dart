@@ -692,6 +692,9 @@ class RootChain extends ChangeNotifier {
   ///   模块加载成功也不会有 su，跑到 ⑧ 必失败（浪费 3–6 分钟）。
   /// - 管理器版本与模板不同 ⇒ 只警告（多数 3.3.x 兼容），但要在日志里看得见。
   /// - `/data/adb/ksu` 不存在 ⇒ 只提示：它要等模块加载后、管理器被打开一次才会被创建。
+  /// - **温度闸**（`_cooldownGate()`，用户档位 `optTempGate`）⇒ 两条路线共用的**统一预检**：
+  ///   在预检末尾调一次（不受 [requireManager] 影响）；等满仍过热 ⇒ `_stop` + `lastError`，
+  ///   预检不通过、两条路线都不会开始跑链；链内各阶段不再调用（98260 运行期间要求零 adb/spawn，§176）。
   /// [requireManager] 64560 路线必须装管理器（su 由它释放）；
   /// 98260 路线（ksud 子命令自己装 su，§177）只警告、不拦。
   Future<void> _preflight({bool requireManager = true}) async {
@@ -777,6 +780,19 @@ class RootChain extends ChangeNotifier {
     if (!ksuDirReady) {
       _log('[pre] 提示：su 是管理器在**检测到内核后**释放到 /data/adb/ksu/bin 的；'
           '加载完模块本 App 会自动拉起一次 KernelSU（不需要点它的"安装"——那是解锁后改 boot.img 的流程）');
+    }
+
+    // ★ 统一温度闸（两条路线共用，与 requireManager 无关）：预检的最后一道门，
+    //   通过后才开始跑链（64560 的 8 阶段 / 98260 的 ONE_SHOT 链都不再各自调）。
+    //   运行期间绝不调用：98260 要求零 adb/spawn（§176）。
+    await _cooldownGate();
+    if (_stop) {
+      if (lastError != null) {
+        _log('[pre] ✗ 温度闸未通过 ⇒ 预检失败，本轮不开始跑链');
+        _stage(StageId.env, StageStatus.failed, detail: '温度闸未通过（机身过热）');
+        _advice();
+      }
+      return;
     }
   }
 
@@ -1916,8 +1932,7 @@ class RootChain extends ChangeNotifier {
         extra: 'P645_LEFT=${calib.selinuxZeroTargetHex} '
             'P645_FORCE_LEFT=${calib.selinuxZeroTargetHex} ',
       );
-      // 温度闸 + 环境探针
-      await _cooldownGate();
+      // 环境探针（温度闸已在 env 统一预检 _preflight 里做过一次）
       if (!await _ensureAwake()) {
         _log('[wake] 屏幕唤不醒，放弃本轮（doze 状态下打必亏）');
         _stop = true;
@@ -2268,10 +2283,6 @@ class RootChain extends ChangeNotifier {
           .take(8)
           .map((c) => _hex(c + BigInt.from(calib.offCapBset)))
           .join(',');
-      // P1/P2 用宽松闸：实测（2026-10-27 真机 5 轮）P1/P2 在 37–42°C 都是 try=1，
-      // 没有必要按用户档位长等；只挡 >48°C 的真正过热。
-      await _cooldownGate(relaxed: true);
-      if (_stop) return;
       if (!await _ensureAwake()) {
         _log('[wake] 屏幕唤不醒，放弃本轮（doze 状态下打必亏）');
         _stop = true;
@@ -2333,9 +2344,6 @@ class RootChain extends ChangeNotifier {
       final p = _hex(c + BigInt.from(calib.offCapPermitted));
       final ch = _hex(c + BigInt.from(calib.offCapEffective));
       final list = '3:$p:$ch,3:$p:$ch,3:$p:$ch';
-      // 同上：P2 也用宽松闸
-      await _cooldownGate(relaxed: true);
-      if (_stop) return;
       if (!await _ensureAwake()) {
         _log('[wake] 屏幕唤不醒，放弃本轮（doze 状态下打必亏）');
         _stop = true;
@@ -2655,20 +2663,18 @@ class RootChain extends ChangeNotifier {
   /// 三档温度闸。数值来自真机实测：
   /// 冷机 25–32°C 落位 80% / panic 7%；≥50°C 落位 42% / 频繁重启；
   /// 84–88°C 仍能命中但整发崩掉的比例明显上升 ⇒ 温度是概率打击。
-
-
-  /// [relaxed] 用于 phase1/phase2：实测 P1/P2 在 37–42°C 也是一发命中，
-  /// 没必要按用户档位长等；这里只挡真正过热的（>48°C 才等、60s 封顶、>58°C 放弃）。
-  /// 64560 路线在每发开打前调用；98260 路线在 _run98260Chain 里 rk98260 启动前调用一次
-  /// （运行期间严禁调用：§176 要求零 adb/spawn）。
-  Future<void> _cooldownGate({bool relaxed = false}) async {
+  ///
+  /// **统一预检**：只在共享的 `_preflight()` 末尾调用一次（64560 / 98260 两条路线共用，
+  /// 与 requireManager 无关），预检通过后才开始跑链；链内各阶段不再调用
+  /// （98260 运行期间严禁 adb/spawn，§176）。等满仍过热 ⇒ `lastError` + `_stop = true`。
+  Future<void> _cooldownGate() async {
     if (optTempGate == TempGate.off) {
-      if (!relaxed) _log('[temp] 温度闸已关闭（选项）⇒ 不等温直接开打');
+      _log('[temp] 温度闸已关闭（选项）⇒ 不等温直接开打');
       return;
     }
-    final limitMc = relaxed ? 48000 : optTempGate.limitMc;
-    final tries = relaxed ? 6 : optTempGate.tries;
-    final abortMc = relaxed ? 58000 : optTempGate.abortMc;
+    final limitMc = optTempGate.limitMc;
+    final tries = optTempGate.tries;
+    final abortMc = optTempGate.abortMc;
     for (var i = 0; i < tries; i++) {
       final zoneName = readTempZoneName();
       final raw = readTempMc();      // 直读文件，不 spawn shell
@@ -3191,19 +3197,8 @@ class RootChain extends ChangeNotifier {
       await _run98260Verify();
       return;
     }
-    // ★ 开跑前温度闸：与 64560 共用同一个 _cooldownGate()（optTempGate 档位、[temp] 日志、
-    //   health['T'] 更新、abort 文案完全一致）。必须在这里（env 预检完、rk98260 启动前）调：
-    //   98260 运行期间严禁 adb/spawn（§176：外来进程的 mm_page_alloc 会抢走刚 free 的目标页），
-    //   所以绝不能放进 rk98260 跑起来之后。
-    phase = '98260 开跑前温度闸';
-    notifyListeners();
-    await _cooldownGate();
-    if (_stop) {
-      _log('[98260] 温度闸未通过 ⇒ 本轮放弃，不启动 rk98260');
-      _stage(StageId.uaf, StageStatus.failed, detail: '温度闸未通过（机身过热）');
-      return;
-    }
-    // 开跑温度写进 98260 日志（直读 sysfs，不 spawn）：事后可把命中率/panic 与开跑温度关联
+    // 开跑温度写进 98260 日志（直读 sysfs，不 spawn）：事后可把命中率/panic 与开跑温度关联。
+    // 温度闸已在共享预检 _preflight() 里统一做过（预检不通过不会走到这里）。
     final openTempMc = readTempMc();
     _log(format98260StartTempLog(openTempMc, zoneName: readTempZoneName()));
     if (openTempMc > 0) {
