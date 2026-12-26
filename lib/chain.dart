@@ -707,7 +707,7 @@ class RootChain extends ChangeNotifier {
 
     final verTxt = ksuAppVersion.isEmpty ? '' : ' v$ksuAppVersion';
     _log('[pre] KernelSU 管理器：'
-        '${ksuAppInstalled ? "已安装$verTxt（本模板对应 v$kKsuManagerVersion）" : "未安装（必需）"}');
+        '${ksuAppInstalled ? "已安装$verTxt（本模板对应 v$kKsuManagerVersion / $kKsuManagerVersionCode）" : "未安装（必需）"}');
     _log('[pre] /data/adb/ksu：${ksuDirReady ? "已初始化" : "未初始化（正常：加载模块后本 App 会自己跑 libksud.so install 创建）"}');
     if (suPath.isEmpty) {
       // 有些实现里 su 已在 PATH 上（/system/bin/su 由 sucompat 提供），但 /data/adb/ksu/bin 没有
@@ -748,7 +748,7 @@ class RootChain extends ChangeNotifier {
     if (!ksuAppInstalled) {
       if (requireManager) {
         _stage(StageId.env, StageStatus.failed, detail: '未安装 KernelSU 管理器');
-        lastError = '未安装 KernelSU 管理器（me.weishu.kernelsu）v$kKsuManagerVersion。'
+        lastError = '未安装 KernelSU 管理器（me.weishu.kernelsu）v$kKsuManagerVersion（$kKsuManagerVersionCode）。'
             'su 由管理器释放，不装它整条链到 ⑧ 必失败：先装 KernelSU v$kKsuManagerVersion '
             '并打开一次，再回到本页点开始。';
         _log('[pre] ✗ 缺少 KernelSU 管理器 ⇒ 停止（否则 ⑧ 一定没有 su）');
@@ -756,15 +756,16 @@ class RootChain extends ChangeNotifier {
         _stop = true;
         return;
       }
-      _log('[pre] ⚠ 未安装 KernelSU 管理器（me.weishu.kernelsu）v$kKsuManagerVersion：'
+      _log('[pre] ⚠ 未安装 KernelSU 管理器（me.weishu.kernelsu）v$kKsuManagerVersion（$kKsuManagerVersionCode）：'
           '98260 链仍可跑（su 由 ksud 装到 /system/bin/su），'
           '但越狱后要用面板管理权限请装它并打开一次');
       suggestions
           .add('未安装 KernelSU 管理器：98260 链能拿到 su，但管理器面板需要它（v$kKsuManagerVersion）');
     }
     if (ksuAppVersion.isNotEmpty && ksuAppVersion != kKsuManagerVersion) {
-      _log('[pre] ⚠ 管理器 v$ksuAppVersion ≠ 模板 v$kKsuManagerVersion：'
-          '若 ⑦⑧ 异常，先换回 v$kKsuManagerVersion');
+      _log('[pre] ⚠ 管理器 v$ksuAppVersion ≠ 模板 v$kKsuManagerVersion（$kKsuManagerVersionCode）：'
+          '若 ⑦⑧ 异常，先换回 v$kKsuManagerVersion；v3.3.1 管理器按 UAPI 匹配，'
+          '其它 3.3.x 常也能用，但模板只对 v$kKsuManagerVersion 做过协议核对');
     }
     if (!ksuDirReady) {
       _log('[pre] 提示：su 是管理器在**检测到内核后**释放到 /data/adb/ksu/bin 的；'
@@ -1747,7 +1748,7 @@ class RootChain extends ChangeNotifier {
       _log('[status] $devState');
     }
     if (ksuAppInstalled && ksuAppVersion.isNotEmpty && ksuAppVersion != kKsuManagerVersion) {
-      _log('[status] ⚠ KernelSU 管理器 v$ksuAppVersion 与本模板内核（v$kKsuManagerVersion）不同；'
+      _log('[status] ⚠ KernelSU 管理器 v$ksuAppVersion 与本模板内核（v$kKsuManagerVersion / $kKsuManagerVersionCode）不同；'
           '若 ⑦⑧ 异常，先换回 v$kKsuManagerVersion 再试');
     }
     final skipLine = skipReason.keys.map((k) => k.name).join("、");
@@ -2803,11 +2804,12 @@ class RootChain extends ChangeNotifier {
     //    且只有 `is_ksud_exists()` 为真时才劫持 ⇒ 没有 /data/adb/ksud 时 `su` 就是 ENOENT。
     //  · kernel/runtime/ksud.h:6 `KSUD_PATH "/data/adb/ksud"`。
     //  · 管理器的 install()（ui/util/KsuCli.kt）只是执行
-    //    `<nativeLibDir>/libksud.so install --libadbroot <libadbroot.so> --data-path <deviceProtectedDataDir>`，
+    //    `<nativeLibDir>/libksud.so install --libadbroot <libadbroot.so> --data-path <deviceProtectedDataDir>`
+    //    （v3.3.1 仍是这条，参数未变），
     //    而 userspace/ksud/src/utils.rs::install() 就是把自己拷到 /data/adb/ksud + 解出 assets + 建软链。
     //  ⇒ 我们已经有 root（⑥ 的自制模块），可以自己把这一步做掉，**不需要解锁 BL、不需要刷 boot.img**。
     if (await _ksuSuReady() == false) {
-      // 只在「模块确实注册进 sysfs」且「本 boot 还没试过」时才动 ksud install：
+      // 只在「模块确实加载进内核」且「本 boot 还没试过」时才动 ksud install：
       // 往半加载的 KSU 模块发 prctl 有可能把内核打崩（真机出现过早期 panic，等 [crash] 证实）
       final ks = await _ksuState();
       // 门控用 /proc/modules（有 kernelsu）而不是 /sys/module（后者在 KSU LKM 上可能是缺失的）
@@ -2853,10 +2855,11 @@ class RootChain extends ChangeNotifier {
         ' · su=${(st['SU'] ?? '').isEmpty ? "缺失" : st['SU']}'
         ' · /data/adb/ksu=${(st['KSUDIR'] ?? '0') == '1' ? "已初始化" : "未初始化"}');
     if (modOk && !sysfs) {
-      // 真机实测：KernelSU LKM 报 "no extended symbol version for module_layout" /
-      // "overflow in relocation type 275"，sysfs 注册失败（/sys/module/kernelsu 确实不存在），
-      // 但 sucompat hook 已生效、su 可用 ⇒ 只记信息，不再当失败信号。
-      _log('[ksu] 注：/sys/module/kernelsu 不存在属已知现象（LKM 的 sysfs 注册失败），'
+      // KernelSU LKM 在 init 末尾主动 `kobject_del(&THIS_MODULE->mkobj.kobj)` 隐藏自己
+      // （kernel/core/init.c），所以 /sys/module/kernelsu 缺失是设计如此，不是 sysfs 注册失败；
+      // dmesg 里可能出现的 "no symbol version/module_layout" 一类警告，也是官方模板
+      // `__versions` 段为空（sh_size=0）的已知现象。最终以 su 是否可用为准。
+      _log('[ksu] 注：/sys/module/kernelsu 不存在属正常（KSU LKM 主动 kobject_del 隐藏），'
           '最终以 su 是否可用为准');
     }
     await _diag('ksu');
@@ -2890,6 +2893,7 @@ class RootChain extends ChangeNotifier {
     phase = '加载 KernelSU';
     // 注意：ksupatch 的退出码 3 只表示"有 __kcfi_typeid_* 没在 kallsyms 里"（这些是模块自带的
     // 类型哈希，必须保留原值，不是错误）。所以这里不用 && 短路，仍然尝试加载并回报各自 RC。
+    _log('[ksu] 模板 v$kKsuManagerVersion（$kKsuManagerVersionCode）· ml2 uargs: $kKsuLoadUargs');
     final slideHex = calib.textSlide.toRadixString(16);
     final cmd = 'cd $workDir; chmod 755 ksupatch ml2 ksu_template.ko; '
         // ① 常规：读 /proc/kallsyms 真地址（需要能读，通常 root）
@@ -2899,7 +2903,7 @@ class RootChain extends ChangeNotifier {
         'if [ ! -s ksu_run.ko ]; then gzip -dc ksyms.bin.gz > /tmp/ksyms.txt; '
         './ksupatch ksu_template.ko ksu_run.ko --table /tmp/ksyms.txt --slide $slideHex; fi; '
         'echo PATCH_RC2=\$?; '
-        './ml2 ksu_run.ko allow_shell=1; echo LOAD_RC=\$?; '
+        './ml2 ksu_run.ko "$kKsuLoadUargs"; echo LOAD_RC=\$?; '
         'grep -c kernelsu /proc/modules; dmesg | grep -i kernelsu | tail -6';
     final r =
         await ShizukuShell.run('echo ${_shq(cmd)} | nc 127.0.0.1 5556 2>&1');
@@ -2983,7 +2987,10 @@ class RootChain extends ChangeNotifier {
     } else if (!ksuLoaded) {
       why = 'su 不存在且 kernelsu 模块不在 /proc/modules ⇒ ⑦ 其实没成功，重跑 ⑦';
     } else {
-      why = 'su 不存在（模块在、管理器在）：看日志 [diag-root:verify-fail] 的 dmesg KSU 行';
+      why = 'su 不存在（模块在、管理器在）：看日志 [diag-root:verify-fail] 的 dmesg KSU 行。'
+          '若管理器 v3.3.1 开了「限制 Shell 仅可通过 ADB 获取 Root」(shell_su_adb_only)，'
+          'Shizuku 是脱离 adbd 的 shell 进程会被内核拒绝 ⇒ 关掉该开关再重跑'
+          '（⑥ 回退路径会自动用 force_feature 把它强制关掉）';
     }
     _log('[verify] 失败原因判定：$why');
     _stage(StageId.verify, StageStatus.failed, detail: 'su 不存在');
@@ -3169,7 +3176,8 @@ class RootChain extends ChangeNotifier {
     phase = '98260 触发 UAF（ONE_SHOT）';
     _log('[98260] 启动：TAG=$tag ATTEMPTS=${p.attempts} MR_TIMEOUT=${p.mrTimeoutSec} '
         'ONE_SHOT=1 CHAIN_CAP=0 STOP_ON_KSU=1 PURITY_MIN=0 FINIT_KO=$k98260FinitKo '
-        'KSU_ENABLE=${p.ksuEnabled ? 1 : 0} SU_ENABLE=${p.suEnabled ? 1 : 0}');
+        'KSU_ENABLE=${p.ksuEnabled ? 1 : 0} SU_ENABLE=${p.suEnabled ? 1 : 0} '
+        'KSU_FORCE_FEATURES=$kKsuForceFeatures');
 
     // 运行前一次性：点屏 / 保持常亮 / 压暗屏幕。
     // ★ 运行期间**不再** spawn 任何 shell（§176：外部进程分配会抢走刚 free 的目标页）。

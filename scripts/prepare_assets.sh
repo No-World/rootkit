@@ -10,7 +10,7 @@
 #                                      mode4 node+0x20 归 0 / min_drain 4500 / selinux base-7）
 #   probe_cand.c        → pc          （候选进程探针：perf 抓 cred + 自加载模块）
 #   pwn_mod.c           → module.ko   （自制内核模块：uid=0 + 恢复 selinux initialized）
-#   modload.c           → ml2         （finit_module 加载器）
+#   third_party/kernelsu/tools/modload.c → ml2（仓库内源码；finit_module 加载器，多参数拼 uargs）
 #   ksupatch.c          → ksupatch    （UND→kallsyms 绝对地址 / 离线表）
 #   koquery.c           → koquery     （读 .ko 的 vermagic / module_layout CRC）
 #   ksu_template.ko     → 官方 KSU LKM（v3.3.1 lkm-aarch64-android16-6.12）
@@ -28,7 +28,7 @@ FLAGS="-O2 -static -pthread"
 echo "[1/4] 编译 exploit / 探针 / 工具"
 $CC $FLAGS -o "$A/x645" "$LAB/exploit_64560_arw.c"
 $CC $FLAGS -o "$A/pc" "$LAB/probe_cand.c"
-$CC $FLAGS -o "$A/ml2" "$LAB/modload.c"
+$CC $FLAGS -o "$A/ml2" third_party/kernelsu/tools/modload.c
 $CC -O2 -static -o "$A/ksupatch" "$LAB/ksupatch.c"
 $CC -O2 -static -o "$A/koquery" "$LAB/koquery.c"
 
