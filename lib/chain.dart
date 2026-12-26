@@ -45,6 +45,14 @@ enum TempGate {
       i >= 0 && i < TempGate.values.length ? TempGate.values[i] : TempGate.normal;
 }
 
+/// 温度闸单轮判定（纯函数结果，离线可测）：
+///   · skip       —— 读数异常（0/超范围）⇒ 跳过温度闸
+///   · wait       —— 高于档位上限 ⇒ 等 10s 再测
+///   · passOk     —— 40°C–上限 之间：可用，打日志后开打
+///   · passBest   —— 等候后降到 ≤40°C：最佳，打日志
+///   · passSilent —— 首轮就 ≤40°C：本来就冷，不打日志
+enum TempGateStep { skip, wait, passBest, passOk, passSilent }
+
 /// 阶段 ID。64560 路线用前 8 个；98260 路线是全链一发（ONE_SHOT），
 /// 用 `env → uaf → cap16 → ksu → verify` 这 5 个。
 enum StageId {
@@ -684,6 +692,9 @@ class RootChain extends ChangeNotifier {
   ///   模块加载成功也不会有 su，跑到 ⑧ 必失败（浪费 3–6 分钟）。
   /// - 管理器版本与模板不同 ⇒ 只警告（多数 3.3.x 兼容），但要在日志里看得见。
   /// - `/data/adb/ksu` 不存在 ⇒ 只提示：它要等模块加载后、管理器被打开一次才会被创建。
+  /// - **温度闸**（`_cooldownGate()`，用户档位 `optTempGate`）⇒ 两条路线共用的**统一预检**：
+  ///   在预检末尾调一次（不受 [requireManager] 影响）；等满仍过热 ⇒ `_stop` + `lastError`，
+  ///   预检不通过、两条路线都不会开始跑链；链内各阶段不再调用（98260 运行期间要求零 adb/spawn，§176）。
   /// [requireManager] 64560 路线必须装管理器（su 由它释放）；
   /// 98260 路线（ksud 子命令自己装 su，§177）只警告、不拦。
   Future<void> _preflight({bool requireManager = true}) async {
@@ -769,6 +780,19 @@ class RootChain extends ChangeNotifier {
     if (!ksuDirReady) {
       _log('[pre] 提示：su 是管理器在**检测到内核后**释放到 /data/adb/ksu/bin 的；'
           '加载完模块本 App 会自动拉起一次 KernelSU（不需要点它的"安装"——那是解锁后改 boot.img 的流程）');
+    }
+
+    // ★ 统一温度闸（两条路线共用，与 requireManager 无关）：预检的最后一道门，
+    //   通过后才开始跑链（64560 的 8 阶段 / 98260 的 ONE_SHOT 链都不再各自调）。
+    //   运行期间绝不调用：98260 要求零 adb/spawn（§176）。
+    await _cooldownGate();
+    if (_stop) {
+      if (lastError != null) {
+        _log('[pre] ✗ 温度闸未通过 ⇒ 预检失败，本轮不开始跑链');
+        _stage(StageId.env, StageStatus.failed, detail: '温度闸未通过（机身过热）');
+        _advice();
+      }
+      return;
     }
   }
 
@@ -1344,7 +1368,7 @@ class RootChain extends ChangeNotifier {
     logs.clear();
     success = false;
     await initLogFile();
-    // 校准在「环境检查」完成资产部署之后执行（见 _runEnv 末尾），届时 koquery/BTF 已就位    _log('===== 新会话 ${DateTime.now().toString().substring(0, 19)} =====');
+    // 校准在「环境检查」完成资产部署之后执行（见 _run64560Env 末尾），届时 koquery/BTF 已就位    _log('===== 新会话 ${DateTime.now().toString().substring(0, 19)} =====');
     _loadStats();
     _advice();
     notifyListeners();
@@ -1411,27 +1435,27 @@ class RootChain extends ChangeNotifier {
         }
       }
 
-      await guarded(StageId.env, _runEnv, next: StageId.permissive);
+      await guarded(StageId.env, _run64560Env, next: StageId.permissive);
       if (!_stop && statusOkOrSkipped(StageId.env)) {
-        await guarded(StageId.permissive, _runPermissive, next: StageId.probe);
+        await guarded(StageId.permissive, _run64560Permissive, next: StageId.probe);
       }
       if (!_stop && (statusOkOrSkipped(StageId.permissive))) {
-        await guarded(StageId.probe, _runProbe, next: StageId.phase1);
+        await guarded(StageId.probe, _run64560Probe, next: StageId.phase1);
       }
       if (!_stop && (statusOkOrSkipped(StageId.probe))) {
-        await guarded(StageId.phase1, _runPhase1, next: StageId.phase2);
+        await guarded(StageId.phase1, _run64560Phase1, next: StageId.phase2);
       }
       if (!_stop && (statusOkOrSkipped(StageId.phase1))) {
-        await guarded(StageId.phase2, _runPhase2, next: StageId.root);
+        await guarded(StageId.phase2, _run64560Phase2, next: StageId.root);
       }
       if (!_stop && (statusOkOrSkipped(StageId.phase2))) {
-        await guarded(StageId.root, _runRoot, next: StageId.ksu);
+        await guarded(StageId.root, _run64560Root, next: StageId.ksu);
       }
       if (!_stop && (statusOkOrSkipped(StageId.root))) {
-        await guarded(StageId.ksu, _runKsu, next: StageId.verify);
+        await guarded(StageId.ksu, _run64560Ksu, next: StageId.verify);
       }
       if (!_stop && (statusOkOrSkipped(StageId.ksu))) {
-        await guarded(StageId.verify, _runVerify, next: StageId.verify);
+        await guarded(StageId.verify, _run64560Verify, next: StageId.verify);
       }
     } catch (e, st) {
       lastError = '$e';
@@ -1491,7 +1515,7 @@ class RootChain extends ChangeNotifier {
 
   // ---------------------------------------------------------------- 各阶段
 
-  Future<void> _runEnv() async {
+  Future<void> _run64560Env() async {
     _stage(StageId.env, StageStatus.running, detail: '检查 Shizuku…');
     // 上次 panic 遗留的设置快照：先把系统设置还原，再开始新一轮
     await restoreLeftoverOptions();
@@ -1715,7 +1739,7 @@ class RootChain extends ChangeNotifier {
     if (enf == 'Permissive' && !skipReason.containsKey(StageId.permissive)) {
       skipReason[StageId.permissive] = 'SELinux 已是 Permissive';
     }
-    assetsReady = asset >= 4; // 资产已在位：_runEnv 里跳过重复写入，但校准照跑
+    assetsReady = asset >= 4; // 资产已在位：_run64560Env 里跳过重复写入，但校准照跑
     if (mods > 0 && ksu == 0) {
       for (final id in const [
         StageId.env,
@@ -1886,7 +1910,7 @@ class RootChain extends ChangeNotifier {
     }
   }
 
-  Future<void> _runPermissive() async {
+  Future<void> _run64560Permissive() async {
     final s = _byId[StageId.permissive]!;
     _stage(StageId.permissive, StageStatus.running);
     phase = 'permissive';
@@ -1908,8 +1932,7 @@ class RootChain extends ChangeNotifier {
         extra: 'P645_LEFT=${calib.selinuxZeroTargetHex} '
             'P645_FORCE_LEFT=${calib.selinuxZeroTargetHex} ',
       );
-      // 温度闸 + 环境探针
-      await _cooldownGate();
+      // 环境探针（温度闸已在 env 统一预检 _preflight 里做过一次）
       if (!await _ensureAwake()) {
         _log('[wake] 屏幕唤不醒，放弃本轮（doze 状态下打必亏）');
         _stop = true;
@@ -2160,7 +2183,7 @@ class RootChain extends ChangeNotifier {
     return false;
   }
 
-  Future<void> _runProbe() async {
+  Future<void> _run64560Probe() async {
     _stage(StageId.probe, StageStatus.running);
     phase = '候选进程';
     for (var run = 0; run < 3 && !_stop; run++) {
@@ -2243,7 +2266,7 @@ class RootChain extends ChangeNotifier {
     return lg.out;
   }
 
-  Future<void> _runPhase1() async {
+  Future<void> _run64560Phase1() async {
     final s = _byId[StageId.phase1]!;
     _stage(StageId.phase1, StageStatus.running);
     phase = 'phase1 cap_bset';
@@ -2260,10 +2283,6 @@ class RootChain extends ChangeNotifier {
           .take(8)
           .map((c) => _hex(c + BigInt.from(calib.offCapBset)))
           .join(',');
-      // P1/P2 用宽松闸：实测（2026-10-27 真机 5 轮）P1/P2 在 37–42°C 都是 try=1，
-      // 没有必要按用户档位长等；只挡 >48°C 的真正过热。
-      await _cooldownGate(relaxed: true);
-      if (_stop) return;
       if (!await _ensureAwake()) {
         _log('[wake] 屏幕唤不醒，放弃本轮（doze 状态下打必亏）');
         _stop = true;
@@ -2298,7 +2317,7 @@ class RootChain extends ChangeNotifier {
     _advice();
   }
 
-  Future<void> _runPhase2() async {
+  Future<void> _run64560Phase2() async {
     final s = _byId[StageId.phase2]!;
     _stage(StageId.phase2, StageStatus.running);
     phase = 'phase2 cap_effective';
@@ -2325,9 +2344,6 @@ class RootChain extends ChangeNotifier {
       final p = _hex(c + BigInt.from(calib.offCapPermitted));
       final ch = _hex(c + BigInt.from(calib.offCapEffective));
       final list = '3:$p:$ch,3:$p:$ch,3:$p:$ch';
-      // 同上：P2 也用宽松闸
-      await _cooldownGate(relaxed: true);
-      if (_stop) return;
       if (!await _ensureAwake()) {
         _log('[wake] 屏幕唤不醒，放弃本轮（doze 状态下打必亏）');
         _stop = true;
@@ -2378,7 +2394,7 @@ class RootChain extends ChangeNotifier {
     return null;
   }
 
-  Future<void> _runRoot() async {
+  Future<void> _run64560Root() async {
     _stage(StageId.root, StageStatus.running, detail: '等模块加载…');
     phase = '加载模块';
     final v = await _pollVerdict('ROOT_OK', 90);
@@ -2618,48 +2634,75 @@ class RootChain extends ChangeNotifier {
   /// 温度分档（UI 与日志共用）：0=最佳 1=可用 2=偏高
   static int tempTier(int mC) => mC <= _tempBestMc ? 0 : (mC <= _tempOkMc ? 1 : 2);
 
+  /// 温度闸单轮判定（纯函数，离线单测覆盖档位/边界）：
+  ///   rawMc==0 ⇒ skip；rawMc>limitMc ⇒ wait；rawMc>40000 ⇒ passOk；
+  ///   rawMc≤40000 且 round>0 ⇒ passBest；round==0 ⇒ passSilent。
+  /// 注意边界与旧实现一致：恰在 limitMc（如 normal 44.0°C）不开等，
+  /// 高 1m℃（44.1°C）才 wait；等满后的放弃线也按「严格大于 abortMc」。
+  static TempGateStep tempGateStep(int rawMc,
+      {required int limitMc, required int round}) {
+    if (rawMc == 0) return TempGateStep.skip;
+    if (rawMc > limitMc) return TempGateStep.wait;
+    if (rawMc > _tempBestMc) return TempGateStep.passOk;
+    return round > 0 ? TempGateStep.passBest : TempGateStep.passSilent;
+  }
+
+  /// 等满 tries 轮后的放弃判定（纯函数）：仍严格大于 abortMc ⇒ 放弃本轮
+  static bool tempGateAbort(int rawMc, {required int abortMc}) =>
+      rawMc > abortMc;
+
+  /// 98260 开跑温度日志行（纯函数，离线可测）：
+  ///   `[98260] 开跑温度 38.5°C（<zoneName>，来源 /sys/class/thermal/thermal_zone0/temp）`
+  /// 读数异常（≤0）时明说未知，不伪装成 0.0°C。
+  static String format98260StartTempLog(int mc, {String zoneName = 'zone0'}) {
+    if (mc <= 0) return '[98260] 开跑温度未知（$_tempPath 读数异常）';
+    return '[98260] 开跑温度 ${(mc / 1000).toStringAsFixed(1)}°C'
+        '（$zoneName，来源 $_tempPath）';
+  }
+
   /// 三档温度闸。数值来自真机实测：
   /// 冷机 25–32°C 落位 80% / panic 7%；≥50°C 落位 42% / 频繁重启；
   /// 84–88°C 仍能命中但整发崩掉的比例明显上升 ⇒ 温度是概率打击。
-
-
-  /// [relaxed] 用于 phase1/phase2：实测 P1/P2 在 37–42°C 也是一发命中，
-  /// 没必要按用户档位长等；这里只挡真正过热的（>48°C 才等、60s 封顶、>58°C 放弃）。
-  Future<void> _cooldownGate({bool relaxed = false}) async {
+  ///
+  /// **统一预检**：只在共享的 `_preflight()` 末尾调用一次（64560 / 98260 两条路线共用，
+  /// 与 requireManager 无关），预检通过后才开始跑链；链内各阶段不再调用
+  /// （98260 运行期间严禁 adb/spawn，§176）。等满仍过热 ⇒ `lastError` + `_stop = true`。
+  Future<void> _cooldownGate() async {
     if (optTempGate == TempGate.off) {
-      if (!relaxed) _log('[temp] 温度闸已关闭（选项）⇒ 不等温直接开打');
+      _log('[temp] 温度闸已关闭（选项）⇒ 不等温直接开打');
       return;
     }
-    final limitMc = relaxed ? 48000 : optTempGate.limitMc;
-    final tries = relaxed ? 6 : optTempGate.tries;
-    final abortMc = relaxed ? 58000 : optTempGate.abortMc;
+    final limitMc = optTempGate.limitMc;
+    final tries = optTempGate.tries;
+    final abortMc = optTempGate.abortMc;
     for (var i = 0; i < tries; i++) {
       final zoneName = readTempZoneName();
       final raw = readTempMc();      // 直读文件，不 spawn shell
-      if (raw == 0) {
+      final step = tempGateStep(raw, limitMc: limitMc, round: i);
+      if (step == TempGateStep.skip) {
         if (i == 0) _log('[temp] 读数异常 ⇒ 跳过温度闸');
         return;
       }
       health['T'] = '$raw';
       notifyListeners();
       final c = (raw / 1000).toStringAsFixed(1);
-      if (raw > limitMc) {
+      if (step == TempGateStep.wait) {
         _log('[temp]（${optTempGate.title}档）机身 ${c}°C（$zoneName）偏高（>${limitMc ~/ 1000}°C），等 10s 降温'
             '（第 ${i + 1}/$tries 次）');
         await ShizukuShell.run('input keyevent 224 2>/dev/null');
         await _sleep(10000);
         continue;
       }
-      if (raw > _tempBestMc) {
+      if (step == TempGateStep.passOk) {
         _log('[temp] 机身 ${c}°C（$zoneName）可用（${_tempBestMc ~/ 1000}–${limitMc ~/ 1000}°C），开打');
-      } else if (i > 0) {
+      } else if (step == TempGateStep.passBest) {
         _log('[temp] ${c}°C（$zoneName）最佳（≤40°C），开打');
       }
       return;
     }
     final raw2 = readTempMc();
     final c2 = (raw2 / 1000).toStringAsFixed(1);
-    if (raw2 > abortMc) {
+    if (tempGateAbort(raw2, abortMc: abortMc)) {
       _log('[temp] ✗（${optTempGate.title}档）等满 ${tries * 10 ~/ 60} 分钟仍有 ${c2}°C'
           '（>${abortMc ~/ 1000}°C）⇒ 放弃本轮');
       lastError = '机身 ${c2}°C 持续降不下来（${optTempGate.title}档上限 ${abortMc ~/ 1000}°C）：'
@@ -2863,7 +2906,7 @@ class RootChain extends ChangeNotifier {
     await _diagRoot('ksu');
   }
 
-  Future<void> _runKsu() async {
+  Future<void> _run64560Ksu() async {
     _stage(StageId.ksu, StageStatus.running, detail: '等候选进程自加载…');
     // 首选：候选进程已拿到全 caps，自己在 post_root 里跑 ksupatch + ml2（不依赖 root shell）
     for (var i = 0; i < 12; i++) {
@@ -2921,7 +2964,7 @@ class RootChain extends ChangeNotifier {
     _advice();
   }
 
-  Future<void> _runVerify() async {
+  Future<void> _run64560Verify() async {
     _stage(StageId.verify, StageStatus.running, detail: 'su 验证…');
     phase = '验证 su';
     // su 不一定在 PATH：KernelSU 的 su 由管理器放到 /data/adb/ksu/bin，
@@ -3153,6 +3196,14 @@ class RootChain extends ChangeNotifier {
       _log('[98260] 触发段已跳过（${skipReason[StageId.uaf] ?? 'KernelSU 已加载'}）⇒ 直接 su 验证');
       await _run98260Verify();
       return;
+    }
+    // 开跑温度写进 98260 日志（直读 sysfs，不 spawn）：事后可把命中率/panic 与开跑温度关联。
+    // 温度闸已在共享预检 _preflight() 里统一做过（预检不通过不会走到这里）。
+    final openTempMc = readTempMc();
+    _log(format98260StartTempLog(openTempMc, zoneName: readTempZoneName()));
+    if (openTempMc > 0) {
+      health['T'] = '$openTempMc';
+      notifyListeners();
     }
     // 参数（§177 env 定稿）：ksuEnabled（默认开；关 ⇒ KSU_ENABLE=0 跳过整个 KSU 段）
     //                      suEnabled（默认开；关 ⇒ SU_ENABLE=0：不做 su 验证 + ksud feature set su_compat 0）

@@ -1,5 +1,21 @@
 # 变更记录
 
+## 未发布
+
+- **修复：98260 路线没有过温度闸；温度闸改为两条路线共用的统一预检**：`_cooldownGate()` 移到共享的
+  `_preflight()` 末尾调用一次（env 预检，两条路线都会走到，与 `requireManager` 无关），**预检通过后才开始跑链**；
+  删掉链内调用（`_run98260Chain` 以及 64560 的 `_run64560Permissive` / `_run64560Phase1` / `_run64560Phase2`，
+  含 `relaxed` 参数与宽松档逻辑）。用户档位 `optTempGate` 默认 normal —— >44.0°C 每 10s 一轮、最多 3 分钟，
+  等满仍 >55.0°C 放弃（`_stop` + `lastError` 文案不变；env 阶段标 failed「温度闸未通过（机身过热）」，不启动链）；
+  `[temp]` 日志 / `health['T']` 更新照旧。98260 预检通过后、启动 `rk98260` 前仍打印开跑温度日志：
+  `[98260] 开跑温度 xx.x°C（<zone>，来源 /sys/class/thermal/thermal_zone0/temp）`（直读 sysfs，不 spawn）。
+- **整理（纯重命名，不改行为）**：64560 路线 `_run*` 方法名统一加 `64560` 前缀，与 98260 路线对称：
+  `_run64560Env` / `_run64560Permissive` / `_run64560Probe` / `_run64560Phase1` / `_run64560Phase2` /
+  `_run64560Root` / `_run64560Ksu` / `_run64560Verify`（含调用点、注释与文档里的提及）。
+- **测试**：新增 `test/temp_gate_test.dart`（四档数值与等待时长 / `fromIdx` 越界回退 / `tempGateStep` 与 `tempGateAbort`
+  边界 / `tempTier` 分档 / 98260 开跑温度日志格式）；`flutter test` 全绿、`flutter analyze` 无 error。
+  文档：`docs/02-architecture.md` §8、`docs/06-cve-2026-98260-route.md`、`README.md` 同步「温度闸是两条路线共用的统一预检、预检通过后才开始跑链」设计。
+
 ## v1.1.0 — 2026-12-26 — CVE-2026-98260 独立路线 · 64560 优化与延迟 panic 修复 · 日志与设置页改进
 
 - **★ 新增：CVE-2026-98260 独立路线（`选项 → 路线` 可切 64560 / 98260）**（#17）：
@@ -235,7 +251,7 @@
   · permissive 生效后 `kmem_cache_alloc` tracepoint id 与 `/sys/kernel/btf/vmlinux` 才变为可读
     （Enforcing 下均 `Permission denied`）。手动适配时校准要放在 permissive 之后再做；
     App 内的自动校准跑在 env 阶段（permissive 之前），这些项读不到会**回落默认值**（UI 标 `ok`，note 里写明）
-- **整理（无行为变化）**：`_runPermissive` 与 `_runShot` 的 x645 env 串抽成 `lib/x645_env.dart`
+- **整理（无行为变化）**：`_run64560Permissive` 与 `_runShot` 的 x645 env 串抽成 `lib/x645_env.dart`
   的 `x645StageEnv()` —— 这两处以前是手抄的两份，上面那个 `P645_LEFT` 的修复就只落在其中一份上；
   顺带补 `test/x645_env_test.dart`（漏键 / 粘键 / 重复键 / 整串 golden —— 这类问题 build 与 analyze 都发现不了）；
 - **CI 补单测门禁**：`build-debug` 现在在打 APK 之前跑 `flutter test --no-pub`（纯 Dart，几秒）。
@@ -474,7 +490,7 @@
 - README 顶部同样加入该提示（含判断受影响的「安全补丁级别」路径与版本说明）
 
 ## v1.0.9 — 2026-10-25
-- **资产已在位时不再重复写入**：`_runEnv` 逐文件比对大小，一致就跳过（省下 ~9MB 经 Shizuku 的写入时间）；
+- **资产已在位时不再重复写入**：`_run64560Env` 逐文件比对大小，一致就跳过（省下 ~9MB 经 Shizuku 的写入时间）；
   校准照常执行（此前整体跳过 env 会导致校准跑不到）
 - env 阶段被跳过时后续阶段仍可继续（门条件改为「完成或跳过」）
 
