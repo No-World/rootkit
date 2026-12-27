@@ -63,7 +63,10 @@
   syms 242 UND/245 行、ksud/libadbroot 从管理器 APK 提取（md5 `76f80f27…` / `dcbc30e5…`）、98260 attempt 1 命中（43s）、
   `PATCHED=242 MISSING=0`、`su -c id` = `u:r:ksu:s0`、`ksud debug info` version 32767 / uapi 7、
   `shell_su_adb_only` = 0 `Forced: by boot config`；真机发现并修复：GitHub API 漏 `/tags/`（404）与建议卡不刷新；
-  详见 `docs/07-ksu-332-adaptation.md` §13.2。
+  另验了管理器降级/升级（§13.3）：`3.3.2 → 3.3.1`（root `pm install -r -d` 无损降级，`adb install -d` 对非 debuggable 包无效）
+  App 识别「管理器 v3.3.1（32680）与已上传的 LKM 不一致」并清旧模板、下载 3.3.1 LKM（404928 B / sha `7e25d684…` /
+  syms 225 UND+1=226 行）就绪；升级回 3.3.2 后同样检测不一致并重新获取 3.3.2（3.3.1 内核侧未在真机验证，
+  需干净 boot 重载模块）；详见 `docs/07-ksu-332-adaptation.md` §13.2–§13.3。
 
 - **修复：日志面板气泡判断 / 实时响应（两态气泡：灰「回到底部 ↓」/ 绿「新日志 ↓」）**：原来只要不在底部
   就一直显示「新日志 ↓」气泡（并没有判断是否真有新日志到达），而且 `_logFollow` 只在 chain 通知时更新、

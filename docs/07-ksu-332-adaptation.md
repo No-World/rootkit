@@ -241,7 +241,27 @@
 | ksu_load.log | `table symbols=245 slide=0x26e3400000 release=6.12.58-…`；`symbols(placeholders)=242 patched=242 missing=0 kcfi_kept=0`；`VERMAGIC=6.12.58-…`；`PATCHED=242 MISSING=0 REPAIRED=0`；`KO_PATCH_RC=0`；`KSU_FINIT ok=1 rc=0 errno=0 params=[allow_shell=1 force_feature=shell_su_adb_only:0]`；`KSU_MODS=1`；`KSU_MODE=install SU_ENABLE=1 KSU_STEPS=install,feature,post-fs-data,service,boot-completed,sepolicy,resetprop,initrc,su`；`KSU_INSTALL_RC=0 / KSU_FEATURE_RC=0 / KSU_PFD_RC=0 / KSU_SVC_RC=0 / KSU_BC_RC=0 / KSU_SEPOLICY_RC=0 / KSU_RESETPROP_RC=0 / KSU_INITRC_RC=0`；`/system/bin/su` 5427408B；`kernelsu 253952 1 - Live …`；`SU_ID_RC=0 / SU_CTX_RC=0`（`context=u:r:ksu:s0`）。 |
 | 加载后验证 | `su -c id` = `uid=0(root) … context=u:r:ksu:s0`；`ksud debug info` = `version: 32767 / flags: 0x5 / uapi_version: 7 / features: 0x7 / lkm: true / bundled: false / late_load: true / runtime_mode: late-load`；`ksud feature get shell_su_adb_only` = `Value: 0 / Status: disabled / Forced: by boot config`，`feature check` = `forced`；App 状态条 `KSU 已加载 · 管理器 v3.3.2(32767) · su ✓ · 资产 0/9`（成功后清理）。 |
 | 真机发现并修复的问题 | ① `fetchKsuRelease` 拼成 `/releases/v3.3.2`（漏 `/tags/`）→ 真机 404「GitHub 上没有 KernelSU v3.3.2 的 Release」；修复为 `/releases/tags/v<versionName>`，并让 loopback 单测断言请求路径就是 `/repos/tiann/KernelSU/releases/tags/v3.3.2`。② 模板就绪后建议卡仍显示旧的「KernelSU LKM 模板未就绪」→ `_setKsuTemplateState` 在非运行状态下刷新 `_advice()`。 |
-| 未在真机覆盖 | 64560 路线真机（保留到后续；本轮只跑 98260）；「清除 LKM 缓存」按钮真机点击（代码路径已单测覆盖）；其他管理器版本（非 3.3.2）真机升级/降级（用改缓存名模拟不一致已验证）；「使用内置 v3.3.2 模板」按钮真机点击。 |
+| 未在真机覆盖 | 64560 路线真机（保留到后续；本轮只跑 98260）；「清除 LKM 缓存」按钮真机点击（代码路径已单测覆盖）；「使用内置 v3.3.2 模板」按钮真机点击。管理器升级/降级见 §13.3。 |
+
+### 13.3 2026-12-27（MLY-AN00 / 6.12.58）· 管理器降级/升级测试（3.3.2 ↔ 3.3.1）✅
+
+> 设备 boot `15873acb-68d4-4187-89f0-73dfb302f7fa`、Enforcing、KSU 已加载（内核模块仍是 3.3.2，su 可用）、
+> App v1.1.0-prtest（10100）、Shizuku 运行中；官方 APK：3.3.1 `KernelSU_v3.3.1_32680-release.apk`
+> （sha256 `b4a059ac…`，13,637,206 B）、3.3.2 `KernelSU_v3.3.2_32767-release.apk`（sha256 `6ec8cf9b…`，14,877,611 B）。
+
+| 步骤 | 结果 |
+|---|---|
+| 降级到 3.3.1（保留数据/缓存） | `adb install -d -r` 被拒：`INSTALL_FAILED_VERSION_DOWNGRADE`（`-d` 对非 debuggable 包无效）；改用 **root `su -c 'pm install -r -d /data/local/tmp/ksu331.apk'`** 成功（未卸载、数据保留）→ `versionName=v3.3.1 / versionCode=32680`。 |
+| 开 App 检测不一致 | 启动：`[ksu] 检查本地 LKM 模板（启动）：管理器 v3.3.1（32680）` → `[ksu] 当前管理器 v3.3.1（32680）与已上传的 LKM 不一致（上传时管理器 v3.3.2 / 32767） ⇒ 作废已上传的模板` → `⇒ 需要用户选择：从 GitHub 获取 / 本地上传 / 取消`；弹窗首句「当前管理器 v3.3.1（32680）与已上传的 LKM 不一致（上传时管理器 v3.3.2 / 32767）」；无「内置 v3.3.2 兜底」按钮（管理器 ≠ 3.3.2）；旧上传模板（`uploaded.ko/json`，3.3.2）被删除（`ksu_template/` 清空）。 |
+| 从 GitHub 获取 3.3.1 LKM | ✅ 进度条/自动关窗；日志：`[ksu] 下载 lkm-aarch64-android16-6.12_kernelsu.ko（395KB · digest sha256 7e25d68419d0...) ← https://github.com/tiann/KernelSU/releases/download/v3.3.1/…`、`[ksu] syms 表：模板 UND=225 · 保留额外 1 · 共 226 行（含 _printk）`、`[ksu] ✓ LKM v3.3.1 / 32680 就绪（GitHub 在线下载 · … · 395KB）`、`[ksu] ✓ 已获取并缓存 LKM v3.3.1 / 32680`。缓存 `ksu_template/lkm_lkm-aarch64-android16-6.12_kernelsu.ko_v3.3.1_c32680.ko`（404928 B，sha256 `7e25d684…` = 官方 v3.3.1 LKM）；胶囊 `LKM v3.3.1 / 32680 就绪`、`管理器 v3.3.1(32680)`。 |
+| 版本闸/缓存按版本区分 | ✅ 旧 3.3.2 上传模板被清；新缓存文件名带 `v3.3.1_c32680`；校验用管理器 versionCode 32680（LKM 内嵌 welcome version 32680；模板 UND 225 与 3.3.2 的 242 不同，syms 226 行 vs 245 行）。 |
+| 跑 98260（KSU 已加载） | 点「开始越狱」→ `[verify] su 已可用：设备已越狱，本次不执行任何步骤`（alreadyRooted 短路，不跑链/不重载模块）；内核仍是先前 3.3.2 模块（`/data/adb/ksud debug info` → version 32767 / uapi 7）；`su -c id` = `uid=0(root) … context=u:r:ksu:s0`。**3.3.1 内核侧（version 32680 / uapi 5）未在真机验证**：需干净 boot 下用 3.3.1 模板重跑 98260（要重启 + 解锁 BFU，本轮未做）。 |
+| 升级回 3.3.2（恢复） | `adb install -r KernelSU_v3.3.2_32767-release.apk` 成功 → `v3.3.2 / 32767`；重开 App：`[ksu] 已清理 1 个旧版本 LKM 缓存（当前管理器 v3.3.2 / 32767）`、弹窗「当前管理器 v3.3.2（32767）与旧 LKM 缓存不一致，旧缓存已清除」（3.3.1 缓存被清）→ 从 GitHub 获取 3.3.2 LKM（461KB，digest `88dfa463…`，syms 242 UND/245 行）→ `LKM v3.3.2 / 32767 就绪`，缓存 `…_v3.3.2_c32767.ko`（472256 B，sha256 `88dfa463…`）。 |
+| 最终状态 | 管理器 v3.3.2（32767）；KSU 内核模块 3.3.2 仍加载（`su` = uid0 `u:r:ksu:s0`；`ksud debug info` 32767/uapi 7）；App 模板 3.3.2 就绪；设备恢复原状（未卸载、数据保留）。 |
+
+> 备注：`adb install -d -r` 对非 debuggable 的 KernelSU release APK 无效（Downgrade detected）；用 KSU root 的
+> `su -c 'pm install -r -d …'` 可无损降级（未卸载、数据保留）。另：app.log 里 `[clean] ⚠ 日志里有 pending 僵尸 ⇒
+> 拒绝 pkill rk98260（§178）` 是上一发 98260 park 留下的历史日志，本轮未跑链。
 
 
 ## 14. 已知限制 / 后续
