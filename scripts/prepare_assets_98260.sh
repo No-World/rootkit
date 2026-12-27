@@ -9,32 +9,52 @@
 # 所以本脚本只重建 98260 的**自研/固定**资产（rk98260 / runner / kopatch / tiny）；
 # module.ko 复用 64560 的 assets/module.ko。
 #
-# 部分源在 lab（D:\honor_root）：
-#   RK98260 : lab/rk98260/rk98260              （ONE_SHOT 全链二进制，§178 修后 md5 09d5ba57df75ac44b585b2b74a065236；§177 时 5d045302…）
-#   RUNNER  : work/tmp/rk98260_run.sh          （设备侧 runner，md5 eb6cd4aa9a46890e251655f15c326f3f）
-#   KOPATCH : lab/rk98260/rk98260_kopatch      （自研 kopatch，md5 52131c16bc3d0003e37d43d4f4a33322）
-#   TINY    : work/tmp/tiny                    （336B EXEC_TARGET stub）
+# 载荷 strip（2026-12-27）：rk98260 / rk98260_kopatch 从 lab 源码用**原参数 + `-s`**重编
+# （`-s` 在链接参数里，只去 .symtab/.strtab；.text/.rodata/.data 与未 strip 版逐字节一致，
+# 见 docs/06）。不要编译后用 strip/objcopy 后处理：这些静态 ELF 的 `.rela.plt` 会让本机
+# llvm-strip/objcopy 报 "Link field value 26 in section .rela.plt is not a symbol table"。
+#   rk98260 参数（lab/rk98260/README.md）：-O2 -static -pthread -fno-stack-protector -s
+#     ★ -fno-stack-protector 必须带（否则与设备验证过的二进制不一致）
+#   rk98260_kopatch 参数：-O2 -static -s
 #
-# 也可用环境变量覆盖任一路径：RK98260= RUNNER= KOPATCH= TINY=
+# 部分源在 lab（D:\honor_root）：
+#   RK98260 : lab/rk98260/rk98260.c        （ONE_SHOT 全链源码 → 编译 → rk98260.gz，strip 后 936,576 B）
+#   RUNNER  : work/tmp/rk98260_run.sh      （设备侧 runner，md5 eb6cd4aa9a46890e251655f15c326f3f）
+#   KOPATCH : lab/rk98260/rk98260_kopatch.c（自研 kopatch 源码 → 编译 → rk98260_kopatch.gz，strip 后 608,304 B）
+#   TINY    : work/tmp/tiny                （336B EXEC_TARGET stub）
+#
+# 也可用环境变量覆盖任一路径（RK98260= / KOPATCH= 直接给预编译文件也可以：会跳过编译只 gzip）：
+#   RK98260= KOPATCH= RUNNER= TINY= CC=
 set -eu
 cd "$(dirname "$0")/.."
 A=assets/98260
 mkdir -p "$A"
+CC=${CC:-aarch64-linux-gnu-gcc}
+L98260=${L98260:-/d/honor_root/lab/rk98260}
 
-echo "[1/4] rk98260 <- lab/rk98260/rk98260（gzip）"
-RK98260=${RK98260:-/d/honor_root/lab/rk98260/rk98260}
-[ -f "$RK98260" ] || { echo "缺 $RK98260（用 RK98260=… 指定）"; exit 1; }
-gzip -9 -n -c "$RK98260" > "$A/rk98260.gz"
+# 生成 $A/<name>.gz：来源是 .c 就按 "$@" 参数 + -s 编译，否则当预编译件原样复制
+pack_gz() {
+  src=$1; name=$2; shift 2
+  raw="$A/.$name.raw"
+  [ -f "$src" ] || { echo "缺 $src（用 RK98260= / KOPATCH= 指定）"; exit 1; }
+  case "$src" in
+    *.c) $CC "$@" -s -o "$raw" "$src" ;;
+    *)   cp "$src" "$raw" ;;
+  esac
+  gzip -9 -n -c "$raw" > "$A/$name.gz"
+  rm -f "$raw"
+}
+
+echo "[1/4] rk98260 <- lab/rk98260/rk98260.c（-O2 -static -pthread -fno-stack-protector -s → gzip -9 -n）"
+pack_gz "${RK98260:-$L98260/rk98260.c}" rk98260 -O2 -static -pthread -fno-stack-protector
 
 echo "[2/4] rk98260_run.sh <- work/tmp/rk98260_run.sh"
 RUNNER=${RUNNER:-/d/honor_root/work/tmp/rk98260_run.sh}
 [ -f "$RUNNER" ] || { echo "缺 $RUNNER（用 RUNNER=… 指定）"; exit 1; }
 cp "$RUNNER" "$A/rk98260_run.sh"
 
-echo "[3/4] rk98260_kopatch <- lab/rk98260/rk98260_kopatch（gzip）"
-KOPATCH=${KOPATCH:-/d/honor_root/lab/rk98260/rk98260_kopatch}
-[ -f "$KOPATCH" ] || { echo "缺 $KOPATCH（用 KOPATCH=… 指定）"; exit 1; }
-gzip -9 -n -c "$KOPATCH" > "$A/rk98260_kopatch.gz"
+echo "[3/4] rk98260_kopatch <- lab/rk98260/rk98260_kopatch.c（-O2 -static -s → gzip -9 -n）"
+pack_gz "${KOPATCH:-$L98260/rk98260_kopatch.c}" rk98260_kopatch -O2 -static
 
 echo "[4/4] tiny"
 TINY=${TINY:-/d/honor_root/work/tmp/tiny}
@@ -44,9 +64,12 @@ cp "$TINY" "$A/tiny"
 chmod 644 "$A"/*
 echo "---- md5（gzip 文件）----"
 md5sum "$A"/*
-echo "---- 解压后 md5（应与文档一致）----"
+echo "---- 解压后大小 / md5（应与文档一致）----"
 for f in rk98260 rk98260_kopatch; do
-  printf '%s ' "$f"; gzip -dc "$A/$f.gz" | md5sum | cut -d' ' -f1
+  printf '%s %s ' "$f" "$(gzip -dc "$A/$f.gz" | wc -c)"
+  gzip -dc "$A/$f.gz" | md5sum | cut -d' ' -f1
 done
 printf 'rk98260_run.sh '; md5sum "$A/rk98260_run.sh" | cut -d' ' -f1
-echo "预期：rk98260=09d5ba57df75ac44b585b2b74a065236  rk98260_kopatch=52131c16bc3d0003e37d43d4f4a33322  rk98260_run.sh=eb6cd4aa9a46890e251655f15c326f3f"
+echo "预期：rk98260=936576B/fcd4feebec4f71b20e80cb27761b4a0a"
+echo "      rk98260_kopatch=608304B/77b11734c30e70df1e18bf6135b9617c"
+echo "      rk98260_run.sh=eb6cd4aa9a46890e251655f15c326f3f"

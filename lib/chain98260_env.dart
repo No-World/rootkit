@@ -78,7 +78,7 @@ class C98260Asset {
 /// §177 资产（9 件，全部落 `/data/local/tmp/rk/`）：
 /// | 设备路径 | 来源 | 作用 |
 /// |---|---|---|
-/// | rk98260 | assets/98260/rk98260.gz | ONE_SHOT 全链二进制（§177 改名；§178 新建：pending 台账 + 禁 HOLD_MAX_S 自杀；md5 09d5ba57…，1,083,752 B） |
+/// | rk98260 | assets/98260/rk98260.gz | ONE_SHOT 全链二进制（§177 改名；§178 新建：pending 台账 + 禁 HOLD_MAX_S 自杀；2026-12-27 strip；md5 fcd4feeb…，936,576 B） |
 /// | rk98260_run.sh | assets/98260/rk98260_run.sh | 设备侧 runner（固定 env，跑 rk98260） |
 /// | rk98260_kopatch | assets/98260/rk98260_kopatch.gz | 自研 kopatch：按当前 slide 打 KSU 模板（vermagic + SHN_ABS） |
 /// | tiny | assets/98260/tiny | EXEC_TARGET（336B 死循环 stub） |
