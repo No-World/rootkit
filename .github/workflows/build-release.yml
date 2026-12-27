@@ -68,7 +68,14 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: flutter build apk --release --target-platform android-arm64
+        run: |
+          # --obfuscate 剥离 libapp.so 里的符号/调试信息：实测 libapp.so 6,423,456 → 5,374,880 B
+          # （-1 MiB，APK 总计 20,735,903 → 19,687,327 B，-5.06%）。
+          # 代价：崩溃堆栈变成混淆名，必须用同一次构建的 split-debug-info 符号表还原：
+          #   flutter symbolize -d build/symbols/app.android-arm64.symbols -i <stack>
+          # 所以符号表单独作为 artifact 上传（见下面 upload-artifact）。
+          flutter build apk --release --target-platform android-arm64 \
+            --obfuscate --split-debug-info=build/symbols
 
       - name: Verify signature
         run: |
@@ -91,6 +98,15 @@ jobs:
           path: |
             build/RootKit-*.apk
             build/RootKit-*.apk.md5
+          retention-days: 90
+          if-no-files-found: error
+
+      # 混淆后的堆栈还原靠这份符号表（与 APK 同一次构建产出）。
+      # 保留期与 APK 一致（90 天）；要长期留存旧版崩溃的符号表，可把它也挂到 Release。
+      - uses: actions/upload-artifact@v7
+        with:
+          name: RootKit-release-symbols
+          path: build/symbols/app.android-arm64.symbols
           retention-days: 90
           if-no-files-found: error
 
