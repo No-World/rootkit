@@ -82,9 +82,9 @@ env(部署+校准) → ①permissive → ②probe cred → ③零写 cap_bset
 2. 运行期（env 阶段）：`cat > 文件`（stdin 传 base64 二进制）→ `chmod 755` → `wc -c` 校验字节数
    （只校验文件名会把“半截文件”判成成功）；已存在且 md5 一致则跳过写入。
    **KernelSU 相关件不写死**（PR #24，见 [`docs/07-ksu-332-adaptation.md`](07-ksu-332-adaptation.md)）：
-   `ksu_template.ko` 来自运行期模板（按本机管理器版本从 GitHub 获取/本地上传/同版本缓存）,
+   `ksu_template.ko` 来自运行期模板（按本机管理器版本从 GitHub 获取/本地上传/同版本缓存，**不内置 LKM**），
    `syms_61258.txt` 用模板 UND + 离线表运行期生成，`ksud_kernelsu.manager`/`libadbroot.so` 从本机管理器 APK 现提取；
-   内置 v3.3.2 资产只作兜底/种子。
+   仓库 / APK **不内置任何 KernelSU 二进制**（无模板 / ksud / libadbroot 兜底资产）。
 3. 目录权限 `755`：该目录里的二进制会被 **root shell 以 root 执行**，
    若为 `777`，任何 App 都能替换 `ksupatch`/`ksu_template.ko` 实现提权；
 4. 成功后（可选）：停 5556 root shell、删除原生件与 `/tmp` 临时文件，仅保留日志。

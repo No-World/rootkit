@@ -5,13 +5,14 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rootkit/ksu_lkm.dart';
-import 'package:rootkit/version.dart' show kKsuBundledTemplateSha256;
 
 /// KernelSU LKM 动态解析（跟管理器版本走）的纯逻辑/存储/HTTP 单测（离线，本地 loopback 服务器）。
+///
+/// 注：仓库不再内置 LKM 模板（见 docs/07），这里用合成的最小 ELF64 aarch64 字节串做夹具。
 void main() {
   late Uint8List lkm332;
   setUpAll(() {
-    lkm332 = Uint8List.fromList(File('assets/ksu_template.ko').readAsBytesSync());
+    lkm332 = syntheticLkm(versionCode: 32767);
   });
 
   group('LKM 资产名（uname -r + arch + android → GitHub Release asset）', () {
@@ -120,13 +121,13 @@ void main() {
     });
   });
 
-  group('LKM 内容校验（在线下载 / 缓存 / 上传 / 内置兜底统一入口）', () {
-    test('官方 v3.3.2 模板对 versionCode 32767 通过', () {
+  group('LKM 内容校验（在线下载 / 缓存 / 上传统一入口）', () {
+    test('合法 ELF64 aarch64 LKM（合成，内嵌 version 32767）对 versionCode 32767 通过', () {
       final r = validateKsuLkmBytes(lkm332, expectedVersionCode: 32767);
       expect(r.ok, isTrue);
       expect(r.versionCode, 32767);
-      expect(r.size, 472256);
-      expect(r.sha256Hex, kKsuBundledTemplateSha256);
+      expect(r.size, lkm332.length);
+      expect(r.sha256Hex, sha256HexOf(lkm332));
       expect(r.detail.contains('32767'), isTrue);
     });
 
@@ -244,7 +245,7 @@ void main() {
         expect(asset!.hasSha256, isTrue);
         final bytes = await downloadKsuLkm(asset);
         expect(bytes.length, lkm332.length);
-        expect(sha256HexOf(bytes), kKsuBundledTemplateSha256);
+        expect(sha256HexOf(bytes), sha256HexOf(lkm332));
         expect(validateKsuLkmBytes(bytes, expectedVersionCode: 32767).ok,
             isTrue);
       } finally {
@@ -369,18 +370,19 @@ void main() {
     test('上传模板保存/读取/清除（meta 带版本，用于换管理器后判定失效）', () async {
       final store = KsuTemplateStore(tmp.path);
       expect(await store.readUploaded(), isNull);
+      final sha = sha256HexOf(lkm332);
       final ok = await store.saveUploaded(lkm332,
           name: 'my-lkm.ko',
           versionName: '3.3.2',
           versionCode: 32767,
-          sha256Hex: kKsuBundledTemplateSha256);
+          sha256Hex: sha);
       expect(ok, isTrue);
       final up = await store.readUploaded();
       expect(up, isNotNull);
       expect(up!.meta.name, 'my-lkm.ko');
       expect(up.meta.versionName, '3.3.2');
       expect(up.meta.versionCode, 32767);
-      expect(up.meta.sha256Hex, kKsuBundledTemplateSha256);
+      expect(up.meta.sha256Hex, sha);
       expect(up.meta.size, lkm332.length);
       expect(up.bytes.length, lkm332.length);
       await store.clearUploaded();
@@ -419,4 +421,22 @@ void main() {
       expect(await store.purgeCacheExcept('x'), 0);
     });
   });
+}
+
+/// 合成最小 ELF64 aarch64 + `welcome to KernelSU version <N>`（测试夹具；仓库不再内置真实 LKM）。
+Uint8List syntheticLkm({int versionCode = 32767}) {
+  final marker = 'welcome to KernelSU version $versionCode';
+  final b = Uint8List(128 + marker.length);
+  b[0] = 0x7f;
+  b[1] = 0x45;
+  b[2] = 0x4c;
+  b[3] = 0x46;
+  b[4] = 2; // ELFCLASS64
+  b[5] = 1; // little-endian
+  b[18] = 183; // e_machine = AArch64
+  final m = marker.codeUnits;
+  for (var i = 0; i < m.length; i++) {
+    b[128 + i] = m[i];
+  }
+  return b;
 }

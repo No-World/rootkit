@@ -2,25 +2,59 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rootkit/ksu_lkm.dart';
 import 'package:rootkit/version.dart';
 
-/// KernelSU LKM 模板「跟本机管理器版本走」相关常量与兜底资产护栏（纯 Dart、离线）。
+/// KernelSU LKM 模板「跟本机管理器版本走」相关护栏（纯 Dart、离线）。
 ///
-/// 新方向（PR #24）：运行期不再写死 KernelSU 版本 —— App 读管理器 versionName/versionCode →
-/// 按管理器 versionName 取 `tiann/KernelSU` 的 `v<versionName>` Release 的官方 LKM
-/// （`lkm-aarch64-android16-6.12_kernelsu.ko`）→ 校验 + 生成 syms 表。
-/// APK 里的 `assets/ksu_template.ko(.gz)` 只作为「内置兜底（仅管理器 = v3.3.2 时可选）」与测试种子。
+/// 方向（PR #24）：仓库 / APK **不内置**任何 KernelSU 二进制（没有 LKM 模板、没有 ksud、没有
+/// libadbroot、没有 syms 表）：App 读管理器 versionName/versionCode → 按管理器 versionName 取
+/// `tiann/KernelSU` 的 `v<versionName>` Release 的官方 LKM（或用户本地上传）→ 校验 + 运行期生成
+/// syms 表；ksud/libadbroot 从本机管理器 APK 提取。
 ///
 /// 这些串拼错了不会让 build/analyze 报错，只会在真机上退化成「参数没传到内核」
 /// （旧 ml2 只取 argv[2] 就是例子：force_feature 被静默丢掉）。
 void main() {
-  group('内置兜底常量（只用于断网兜底；不是运行期硬编码的版本闸）', () {
-    test('内置模板对应 v3.3.2 / 32767，sha256 与资产一致', () {
-      expect(kKsuBundledTemplateVersion, '3.3.2');
-      expect(kKsuBundledTemplateVersionCode, 32767);
-      final raw = File('assets/ksu_template.ko').readAsBytesSync();
-      expect(sha256HexOf(raw), kKsuBundledTemplateSha256);
+  group('不内置 KernelSU 二进制（模板 / ksud / libadbroot / syms 表）', () {
+    test('仓库里没有已删除的内置资产文件', () {
+      for (final p in const [
+        'assets/ksu_template.ko',
+        'assets/ksu_template.ko.gz',
+        'assets/98260/syms_61258.txt',
+        'assets/98260/ksud_kernelsu.manager.gz',
+        'assets/98260/libadbroot.so.gz',
+      ]) {
+        expect(File(p).existsSync(), isFalse, reason: p);
+      }
+    });
+
+    test('pubspec.yaml 不再声明这些资产', () {
+      final pub = File('pubspec.yaml').readAsStringSync();
+      for (final p in const [
+        'assets/ksu_template.ko.gz',
+        'assets/98260/syms_61258.txt',
+        'assets/98260/ksud_kernelsu.manager.gz',
+        'assets/98260/libadbroot.so.gz',
+      ]) {
+        expect(pub.contains('- $p'), isFalse, reason: p);
+      }
+    });
+
+    test('代码里没有内置兜底模板的常量 / 路径 / 方法', () {
+      final version = File('lib/version.dart').readAsStringSync();
+      expect(version.contains('kKsuBundledTemplate'), isFalse);
+      final chain = File('lib/chain.dart').readAsStringSync();
+      expect(chain.contains('kKsuBundledTemplate'), isFalse);
+      expect(chain.contains('useBundledKsuTemplate'), isFalse);
+      expect(chain.contains('ksuBundledTemplateSelectable'), isFalse);
+      expect(chain.contains('assets/ksu_template.ko'), isFalse);
+      final dialog =
+          File('lib/ui/dialogs/ksu_lkm_dialog.dart').readAsStringSync();
+      expect(dialog.contains('使用内置'), isFalse);
+      expect(dialog.contains('useBundled'), isFalse);
+      expect(dialog.contains('kKsuBundledTemplate'), isFalse);
+      final lkm = File('lib/ksu_lkm.dart').readAsStringSync();
+      expect(lkm.contains('bundled('), isFalse);
+      expect(lkm.contains('内置兜底'), isFalse);
     });
   });
 
@@ -52,61 +86,11 @@ void main() {
       // 旧写法（不带 force_feature）不应再出现
       expect(s.contains('./ml2 ksu_run.ko allow_shell=1;'), isFalse);
     });
-  });
 
-  group('assets/ksu_template.ko（内置兜底 = 官方 v3.3.2 LKM）', () {
-    test('大小 472256B、含 version 32767 / vermagic 6.12.76-4k', () {
-      final f = File('assets/ksu_template.ko');
-      expect(f.lengthSync(), 472256);
-      final s = latin1.decode(f.readAsBytesSync(), allowInvalid: true);
-      expect(s.contains('welcome to KernelSU version 32767'), isTrue);
-      expect(s.contains('vermagic=6.12.76-4k'), isTrue);
-    });
-
-    test('gz 解压后与 .ko 一致（472256B）', () {
-      final raw =
-          gzip.decode(File('assets/ksu_template.ko.gz').readAsBytesSync());
-      expect(raw.length, 472256);
-      expect(raw, File('assets/ksu_template.ko').readAsBytesSync());
-    });
-  });
-
-  group('assets/98260 兜底资产（v3.3.2，仅提取失败时兜底）', () {
-    test('ksud_kernelsu.manager 是 3.3.2 / 32767 / uapi 7 的构建', () {
-      final s = latin1.decode(
-          gzip.decode(File('assets/98260/ksud_kernelsu.manager.gz')
-              .readAsBytesSync()),
-          allowInvalid: true);
-      expect(s.contains('32767'), isTrue);
-      expect(s.contains('3.3.2'), isTrue);
-      expect(s.contains('uapi: 7'), isTrue);
-    });
-
-    test('libadbroot.so 是 v3.3.2 APK 的构建（9632B）', () {
-      final raw =
-          gzip.decode(File('assets/98260/libadbroot.so.gz').readAsBytesSync());
-      expect(raw.length, 9632);
-    });
-
-    test('syms_61258.txt 兜底种子（= 3.3.2 模板 245 行；运行期按模板自动生成）', () {
-      final lines = File('assets/98260/syms_61258.txt')
-          .readAsLinesSync()
-          .where((l) => l.trim().isNotEmpty)
-          .toList();
-      expect(lines.length, 245);
-      final names = lines.map((l) => l.split(' ').first).toList();
-      expect(names.toSet().length, names.length); // 无重复
-      final set = names.toSet();
-      expect(set.contains('_printk'), isTrue); // rk98260 用它算 slide
-      for (final n in [
-        'strndup_user',
-        'bsearch',
-        'audit_log_start',
-        '__arm64_sys_unshare',
-        'bpf_get_btf_vmlinux',
-      ]) {
-        expect(set.contains(n), isTrue, reason: '缺 3.3.2 新增 UND: $n');
-      }
+    test('64560 部署用运行期模板（@runtime 哨兵），不读内置 .gz 资产', () {
+      final s = File('lib/chain.dart').readAsStringSync();
+      expect(s.contains("'@runtime/ksu_template.ko': 'ksu_template.ko'"), isTrue);
+      expect(s.contains("rootBundle.load('assets/ksu_template.ko.gz')"), isFalse);
     });
   });
 
@@ -123,6 +107,8 @@ void main() {
       final sh = File('scripts/prepare_assets.sh').readAsStringSync();
       expect(sh.contains('third_party/kernelsu/tools/modload.c'), isTrue);
       expect(sh.contains('\$LAB/modload.c'), isFalse);
+      // 脚本不再拷贝/打包内置 KSU 模板
+      expect(sh.contains('ksu_template.ko'), isFalse);
     });
   });
 }

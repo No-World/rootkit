@@ -2,6 +2,21 @@
 
 ## 未发布
 
+- **★ 移除内置 KernelSU 二进制（不再内置 LKM 模板 / ksud / libadbroot / syms 表）**（owner：「其实我们没有必要内置 lkm」）：
+  - 删除仓库 / APK 内的 `assets/ksu_template.ko`、`assets/ksu_template.ko.gz`、
+    `assets/98260/{ksud_kernelsu.manager.gz,libadbroot.so.gz,syms_61258.txt}` 及 `pubspec.yaml` 声明。
+  - 删除「内置兜底模板」全部代码路径：`kKsuBundledTemplateVersion*` / `kKsuBundledTemplateSha256` 常量、
+    `useBundledKsuTemplate()` / `ksuBundledTemplateSelectable`、弹窗里的「使用内置 v3.3.2 模板」按钮、
+    `KsuTemplateSource.bundled` 及所有 `rootBundle.load('assets/ksu_template.ko.gz')` 引用。
+  - 98260 的 ksud/libadbroot 不再有 v3.3.2 内置兜底：从本机管理器 APK 提取失败直接报错（提示管理器 APK 不可读）；
+    `C98260Asset` 的 template/syms/managerApk 条目 `asset` 为空（仅 bundled 的 5 件有 APK asset）。
+  - 64560/98260 部署改用 `@runtime/ksu_template.ko` 哨兵读运行期模板；模板未就绪由「未就绪闸 / 预检」拦住
+    （`_run64560Env` / `_deploy98260Assets` 也有防御性失败，不会让 ksupatch/kopatch/koquery 碰到缺模板而崩）。
+  - 测试改用合成 ELF64（.symtab/.strtab）+ 真实离线符号表 `assets/kallsyms_6.12.58.bin.gz` 做夹具（不再依赖真实 LKM）；
+    新增断言：仓库无内置资产、pubspec 未声明、`lib/` 无内置兜底代码/路径；`flutter test` 全绿、`flutter analyze` 无 error。
+  - 文档/许可：`README`、`docs/01`、`docs/02`、`docs/06`、`docs/07`、`third_party/kernelsu/{README,NOTICE,SHA256SUMS,SOURCE_OFFER,BUILD}`、
+    `assets/third_party/kernelsu/NOTICE`、`CONTRIBUTING.md`、`scripts/prepare_assets*.sh` 同步为「不内置 KernelSU 二进制」；
+    来源仍为 GPL-2.0（运行期从官方 GitHub 获取 / 从管理器 APK 提取）；`third_party/kernelsu/source/kernel/` 源码与 COPYING 保留。
 - **★ KernelSU LKM 模板改为「跟本机管理器版本走」**（PR #24；替换原来「写死 v3.3.2 + 严格匹配 3.3.2/32767」）：
   - **读管理器版本**：`_queryKsuInfoShell` 一次读 `dumpsys package me.weishu.kernelsu` 的 versionName
     （`normalizeKsuVersionName` 去 Honor 的 `v` 前缀）+ versionCode（`parseKsuVersionCode`）、`pm path`、
@@ -21,7 +36,7 @@
     → 走同一套校验 → 存为当前模板（来源标记「本地上传」）；「清除 LKM 缓存」可回到自动获取/重新选择。
   - **syms 表自动生成**（`lib/ksu_syms.dart`，= `scripts/ksu98260_syms.py` 的 Dart 实现）：模板 `.symtab`
     的具名 UND 名单（跳过 `__kcfi_typeid_*`）+ `assets/kallsyms_6.12.58.bin.gz` → 98260 的 `syms_61258.txt`
-    （保留 `_printk` 等 4 个辅助符号；v3.3.2 与 bundled 245 行逐字节一致）；缺符号/缺 `_printk` 时 98260 预检拦截。
+    （保留 `_printk` 等 4 个辅助符号；当时还与内置 v3.3.2 表逐字节一致，该内置表后续已删除）；缺符号/缺 `_printk` 时 98260 预检拦截。
     64560 路线用同一 UND 解析做离线表覆盖率检查（ksupatch 默认 `/proc/kallsyms` 主路径 + `ksyms.bin.gz --table`
     兜底；离线表覆盖全部 UND ⇒ 新模板同样可 patch；v3.3.2 = 242/242）。
   - **ksud / libadbroot 从本机管理器 APK 提取**（`_deployKsuNativeLibsFromManagerApk`）：
@@ -33,18 +48,18 @@
     （不再要求等于 3.3.2/32767）；`checkKsuLkmMatchesManager` 校验 LKM 内嵌 version == 管理器 versionCode；
     加载后 `checkKsuKernelInfo` 要求 `ksud debug info` 的 `version == 管理器 versionCode`（`uapi_version`
     读到即可，可选严格比对）；`version.dart` 删除 `kKsuManagerVersion/kKsuManagerVersionCode/kKsuKernelVersion/
-    kKsuUapiVersion`，只保留内置兜底常量 `kKsuBundledTemplateVersion(3.3.2)/kKsuBundledTemplateVersionCode(32767)/
-    kKsuBundledTemplateSha256`。
+    kKsuUapiVersion`（当时还保留过内置兜底常量 `kKsuBundledTemplate*`，后续按「移除内置 LKM」条目已删除）。
   - **两条路线都走新逻辑**：`_run64560Env` 部署 `ksu_template.ko` 用运行期模板；`_deploy98260Assets` 的
     ksu-template/syms 用运行期结果、ksud/libadbroot 用管理器 APK 提取；`k98260Assets` 增加 `source` 字段
     （bundled/template/syms/managerApk）；内置 `assets/ksu_template.ko(.gz)` / `assets/98260/syms_61258.txt` /
-    `ksud_kernelsu.manager.gz` / `libadbroot.so.gz` 保留为 v3.3.2 兜底/测试种子。
-  - **保留 v3.3.2 适配记录**：内置兜底模板（SHA256 `88dfa463…`、472256 B、242 UND、UAPI 7）、
+    `ksud_kernelsu.manager.gz` / `libadbroot.so.gz` 当时保留为 v3.3.2 兜底/测试种子（后续已删除，见顶部条目）。
+  - **保留 v3.3.2 适配记录**：v3.3.2 官方模板参考哈希（SHA256 `88dfa463…`、472256 B、242 UND、UAPI 7；内置资产后续已删除）、
     `third_party/kernelsu/source/kernel/` v3.3.2 源码、`scripts/ksu98260_syms.py`、`prepare_assets*.sh`、
     `shell_su_adb_only:0` / `ml2` 多参数等不变（详见 `docs/07-ksu-332-adaptation.md`）。
   - **测试/文档**：新增 `test/ksu_lkm_test.dart`（资产名 / release 解析 / 校验 / 本机 loopback 下载+digest /
-    按版本缓存与上传存储）、`test/ksu_syms_test.dart`（UND 解析 / 离线表 / 生成表与 bundled 一致 / 缺符号 /
-    覆盖率）、`test/ksu_template_state_test.dart`（就绪闸 / 弹窗条件 / 98260 syms 要求 / 内置兜底条件）；
+    按版本缓存与上传存储）、`test/ksu_syms_test.dart`（UND 解析 / 离线表 / 生成表与旧内置表一致 / 缺符号 /
+    覆盖率；后续改用合成 ELF 夹具）、`test/ksu_template_state_test.dart`（就绪闸 / 弹窗条件 / 98260 syms 要求；
+    内置兜底条件测试后续已删）；
     更新 `test/ksu_params_test.dart`、`test/ksu_version_gate_test.dart`、`test/chain98260_env_test.dart`；
     文档 `README.md`、`docs/06`、`docs/07`、`docs/01`、`docs/02`、`CHANGELOG.md`；`flutter test` 189/189 通过、
     `flutter analyze` 无 error。

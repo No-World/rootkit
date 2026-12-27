@@ -9,7 +9,7 @@ import 'ksu_lkm.dart';
 ///   1. [checkKsuManagerVersion]：读 `dumpsys package me.weishu.kernelsu` 的
 ///      versionName（规范化 `v` 前缀）与 versionCode —— 只要求**能读到**；读不到按「无法校验」失败，
 ///      不静默放行；
-///   2. [checkKsuLkmMatchesManager]：模板 LKM（在线下载 / 缓存 / 上传 / 内置兜底）的
+///   2. [checkKsuLkmMatchesManager]：模板 LKM（在线下载 / 缓存 / 上传）的
 ///      ELF64 aarch64 + 内嵌 `welcome to KernelSU version <N>` 必须与**当前管理器 versionCode**
 ///      一致（N == managerVersionCode）。下载流程本来也是按管理器 versionName 去
 ///      `tiann/KernelSU` 取 `v<versionName>` 的 Release，所以管理器换了版本 ⇔ 模板跟着换；
@@ -103,7 +103,7 @@ KsuManagerCheck checkKsuManagerVersion({
 /// 校验「模板 LKM ↔ 当前管理器」版本一致。
 ///
 /// 走 [validateKsuLkmBytes]：ELF64 aarch64、不是 HTML、内嵌 `welcome to KernelSU version <N>`
-/// 且 N == [managerVersionCode]。下载/上传/内置兜底都走这一道。
+/// 且 N == [managerVersionCode]。下载/上传都走这一道。
 KsuLkmCheck checkKsuLkmMatchesManager({
   required int managerVersionCode,
   required Uint8List lkm,

@@ -189,10 +189,10 @@ void main() {
       expect(byPath['/data/local/tmp/rk/tiny']!.gz, isFalse);
       expect(byPath['/data/local/tmp/rk/module.ko']!.gz, isFalse);
       expect(byPath['/data/local/tmp/rk/module.ko']!.uniqueModuleName, isTrue);
-      expect(byPath['/data/local/tmp/rk/ksu-template.ko']!.gz, isTrue);
+      expect(byPath['/data/local/tmp/rk/ksu-template.ko']!.gz, isFalse);
       expect(byPath['/data/local/tmp/rk/syms_61258.txt']!.gz, isFalse);
-      expect(byPath['/data/local/tmp/rk/ksud_kernelsu.manager']!.gz, isTrue);
-      expect(byPath['/data/local/tmp/rk/libadbroot.so']!.gz, isTrue);
+      expect(byPath['/data/local/tmp/rk/ksud_kernelsu.manager']!.gz, isFalse);
+      expect(byPath['/data/local/tmp/rk/libadbroot.so']!.gz, isFalse);
       // 只有 module.ko 需要唯一化（pwn4 → pwnX，同一 boot 允许多次加载）
       expect(k98260Assets.where((a) => a.uniqueModuleName).length, 1);
     });
@@ -206,7 +206,7 @@ void main() {
           C98260AssetSource.template);
       expect(byPath['/data/local/tmp/rk/syms_61258.txt']!.source,
           C98260AssetSource.syms);
-      // ksud/libadbroot 从本机管理器 APK 现提取（内置 gz 仅 v3.3.2 兜底）
+      // ksud/libadbroot 从本机管理器 APK 现提取（不内置 3.3.2 资产）
       expect(byPath['/data/local/tmp/rk/ksud_kernelsu.manager']!.source,
           C98260AssetSource.managerApk);
       expect(byPath['/data/local/tmp/rk/libadbroot.so']!.source,
@@ -223,11 +223,20 @@ void main() {
       }
     });
 
-    test('ksu-template.ko 的 asset 字段指向 64560 的内置兜底 assets/ksu_template.ko.gz（v3.3.2 种子）', () {
-      final a = k98260Assets
-          .firstWhere((a) => a.path.endsWith('/ksu-template.ko'));
-      expect(a.asset, 'assets/ksu_template.ko.gz');
-      expect(a.source, C98260AssetSource.template);
+    test('运行期来源的 asset 字段为空（LKM / syms / ksud / libadbroot 不内置）', () {
+      Map<String, C98260Asset> byPath = {
+        for (final a in k98260Assets) a.path: a
+      };
+      for (final p in [
+        '/data/local/tmp/rk/ksu-template.ko',
+        '/data/local/tmp/rk/syms_61258.txt',
+        '/data/local/tmp/rk/ksud_kernelsu.manager',
+        '/data/local/tmp/rk/libadbroot.so',
+      ]) {
+        final a = byPath[p]!;
+        expect(a.asset, isEmpty, reason: p);
+        expect(a.source, isNot(C98260AssetSource.bundled), reason: p);
+      }
     });
   });
 
@@ -291,9 +300,11 @@ void main() {
   });
 
   group('资产真存在（防漏打包 / 防改路径后没同步 pubspec）', () {
-    test('k98260Assets 里的每个 asset 文件都在仓库里、且 pubspec.yaml 已声明', () {
+    test('k98260Assets 里的内置 asset 文件都在仓库里、且 pubspec.yaml 已声明', () {
       final pub = File('pubspec.yaml').readAsStringSync();
-      for (final a in k98260Assets) {
+      final bundled = k98260Assets.where((a) => a.asset.isNotEmpty).toList();
+      expect(bundled.length, 5); // rk98260 / runner / kopatch / tiny / module.ko
+      for (final a in bundled) {
         expect(File(a.asset).existsSync(), isTrue, reason: a.asset);
         expect(pub.contains('- ${a.asset}'), isTrue,
             reason: '${a.asset} 未写进 pubspec.yaml 的 flutter.assets');
@@ -315,19 +326,11 @@ void main() {
       expect(File('assets/98260/rk98260.gz').lengthSync(), greaterThan(400 * 1024));
       expect(File('assets/98260/rk98260_kopatch.gz').lengthSync(),
           greaterThan(200 * 1024));
-      expect(File('assets/98260/ksud_kernelsu.manager.gz').lengthSync(),
-          greaterThan(3 * 1024 * 1024));
-      expect(File('assets/98260/libadbroot.so.gz').lengthSync(),
-          greaterThan(2 * 1024));
       // rk98260_run.sh 的关键行：PMIN=0 时跳过看门狗循环（§176 主因修复）
       expect(File('assets/98260/rk98260_run.sh').readAsStringSync(),
           contains('PURITY_MIN'));
       expect(File('assets/98260/rk98260_run.sh').readAsStringSync(),
           contains('CAB_WATCHDOG'));
-      // 符号表 226 行（§174：_printk 0xffffffc08012c944）
-      final syms = File('assets/98260/syms_61258.txt').readAsStringSync();
-      expect(syms.split('\n').length, greaterThanOrEqualTo(226));
-      expect(syms, contains('_printk 0xffffffc08012c944'));
     });
   });
 }

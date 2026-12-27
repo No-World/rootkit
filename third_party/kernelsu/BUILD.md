@@ -29,19 +29,22 @@ llvm-strip -d out/kernelsu.ko
 
 ```bash
 modinfo kernelsu.ko | grep -E 'vermagic|name|license'
-sha256sum ../../assets/ksu_template.ko
+sha256sum kernelsu.ko
 ```
 
-官方 v3.3.2 资产的 SHA256 为
+参考：官方 v3.3.2 资产的 SHA256 为
 `88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85`（472256 B，
 strings 含 `welcome to KernelSU version 32767`，`KERNEL_SU_UAPI_VERSION=7`，
-具名 UND 符号 242 个）。
+具名 UND 符号 242 个）。**本仓库不内置模板**：App 运行期按本机管理器版本从 GitHub Release
+（`v<versionName>`）下载或由用户本地导入，见 `docs/07-ksu-332-adaptation.md`。
 本地重建因工具链/内核树差异，哈希可能不同，属正常。
 
 ## 运行期适配
 
 ```bash
 # 目标设备上（需能读 kallsyms，或使用离线符号表）
+# 注：ksu_template.ko 是 App 按本机管理器版本下载/上传后部署到 /data/local/tmp/rk/ 的模板，
+# 不是仓库内置文件。
 ./ksupatch ksu_template.ko ksu_run.ko
 # finit_module 的 uargs：带空格时必须整体作为一个参数（加引号）；
 # ml2 也支持多个 argv 自动用空格拼成 uargs。

@@ -293,12 +293,6 @@ class RootChain extends ChangeNotifier {
           route == ChainRoute.c98260 &&
           !ksuSymsOk);
 
-  /// 内置兜底模板（v3.3.2）是否与当前管理器版本一致（断网时可作为额外选项，不自动选）
-  bool get ksuBundledTemplateSelectable =>
-      ksuAppInstalled &&
-      ksuAppVersion == kKsuBundledTemplateVersion &&
-      ksuAppVersionCode == kKsuBundledTemplateVersionCode;
-
   /// 模板未就绪的原因（界面直接显示；就绪返回空串）
   String get ksuTemplateNotReadyReason {
     if (ksuTemplateState == KsuTemplateState.error) {
@@ -1348,41 +1342,6 @@ class RootChain extends ChangeNotifier {
     }
   }
 
-  /// 使用内置兜底模板（仅当管理器版本 == 内置模板版本 3.3.2 / 32767；不自动选，用户在弹窗里点）
-  Future<KsuActionResult> useBundledKsuTemplate() async {
-    if (!ksuBundledTemplateSelectable) {
-      return const KsuActionResult(false,
-          message: '内置模板是 KernelSU v$kKsuBundledTemplateVersion（$kKsuBundledTemplateVersionCode），'
-              '与当前管理器版本不一致，不能使用');
-    }
-    try {
-      final raw = await rootBundle.load('assets/ksu_template.ko.gz');
-      final bytes = Uint8List.fromList(gzip.decode(
-          raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes)));
-      final ok = await _applyKsuTemplateBytes(bytes,
-          source: KsuTemplateSource.bundled,
-          versionName: ksuAppVersion,
-          versionCode: ksuAppVersionCode!);
-      if (!ok) {
-        return KsuActionResult(false, message: ksuTemplateError ?? '内置模板校验失败');
-      }
-      if (ksuTemplateAssetName.isNotEmpty) {
-        final filesDir = await ShizukuShell.filesDir();
-        await KsuTemplateStore(filesDir).writeCache(
-            assetName: ksuTemplateAssetName,
-            versionName: ksuAppVersion,
-            versionCode: ksuAppVersionCode!,
-            bytes: bytes);
-      }
-      return const KsuActionResult(true,
-          message: '已使用内置兜底模板 v$kKsuBundledTemplateVersion / $kKsuBundledTemplateVersionCode'
-              '（与在线资产逐字节一致）');
-    } catch (e) {
-      _failKsuTemplate('读取内置模板失败：$e');
-      return KsuActionResult(false, message: '读取内置模板失败：$e');
-    }
-  }
-
   /// 弹窗/选项页：让用户选本地 .ko 并作为当前模板（走与在线下载相同的校验）。
   Future<KsuActionResult> pickAndUploadKsuTemplate() async {
     final picked = await ShizukuShell.pickKoFile();
@@ -2256,7 +2215,7 @@ class RootChain extends ChangeNotifier {
       'assets/module.ko': 'module.ko',
       'assets/ml2.gz': 'ml2',
       'assets/ksupatch.gz': 'ksupatch',
-      'assets/ksu_template.ko.gz': 'ksu_template.ko',
+      '@runtime/ksu_template.ko': 'ksu_template.ko',
       'assets/koquery.gz': 'koquery',
       'assets/kallsyms_6.12.58.bin.gz': 'ksyms.bin.gz',
     };
@@ -2264,9 +2223,15 @@ class RootChain extends ChangeNotifier {
       if (_stop) return;
       try {
         Uint8List bytes;
-        if (e.key == 'assets/ksu_template.ko.gz' && ksuTemplateBytes != null) {
-          // 新方向（PR #24）：模板是运行期按管理器版本解析/校验出来的（缓存/上传），
-          // 不再读 APK 里写死的 assets/ksu_template.ko.gz
+        if (e.key == '@runtime/ksu_template.ko') {
+          // 模板是运行期按管理器版本解析/校验出来的（下载/缓存/上传）；仓库/APK 不内置 LKM
+          if (ksuTemplateBytes == null) {
+            _stage(StageId.env, StageStatus.failed, detail: 'LKM 模板未就绪');
+            lastError = 'LKM 模板未就绪（应由预检拦住）：'
+                '${ksuTemplateError ?? ksuTemplateStatus}';
+            _log('[env] ✗ $lastError');
+            return;
+          }
           bytes = ksuTemplateBytes!;
         } else {
           final data = await rootBundle.load(e.key);
@@ -3906,7 +3871,7 @@ class RootChain extends ChangeNotifier {
   /// - `ksu-template.ko` ← 运行期解析的 LKM 模板（`ksuTemplateBytes`：缓存/上传；与管理器版本校验过）；
   /// - `syms_61258.txt` ← 运行期按模板 UND + 离线符号表生成（`ksuSymsText`；含 `_printk`）；
   /// - `ksud_kernelsu.manager` / `libadbroot.so` ← 从本机管理器 APK 现提取
-  ///   （`lib/arm64-v8a/libksud.so`、`libadbroot.so`）；提取失败且管理器恰好是 v3.3.2 才回退内置 gz；
+  ///   （`lib/arm64-v8a/libksud.so`、`libadbroot.so`）；提取失败直接报错（不内置 3.3.2 资产）；
   /// - 其余（rk98260 / runner / kopatch / tiny / module.ko）仍是内置资产。
   Future<bool> _deploy98260Assets() async {
     final r = await ShizukuShell.run(
@@ -3929,29 +3894,22 @@ class RootChain extends ChangeNotifier {
       have[line.substring(0, i).trim()] = line.substring(i + 1).trim();
     }
 
-    // 管理器 APK 现提取 ksud / libadbroot（正常路径就不部署内置的 3.3.2 兜底资产）
+    // 管理器 APK 现提取 ksud / libadbroot（无内置兜底：本机管理器 APK 就是唯一来源）
     final mgrLibsOk = await _deployKsuNativeLibsFromManagerApk();
-    final allowBundledKsuFallback = ksuAppVersion == kKsuBundledTemplateVersion &&
-        ksuAppVersionCode == kKsuBundledTemplateVersionCode;
     if (!mgrLibsOk) {
-      if (allowBundledKsuFallback) {
-        _log('[98260] ⚠ 管理器 APK 提取 ksud/libadbroot 失败 ⇒ 回退内置 v$kKsuBundledTemplateVersion 资产（管理器同版本）');
-      } else {
-        final msg =
-            '无法从本机管理器 APK 提取 ksud/libadbroot，且内置兜底只适用于管理器 v$kKsuBundledTemplateVersion'
-            '（$kKsuBundledTemplateVersionCode）——当前管理器 v$ksuAppVersion（${ksuAppVersionCode ?? '?'}）：'
-            '请确认管理器已安装且 APK 可读后重试';
-        _stage(StageId.env, StageStatus.failed, detail: 'ksud/libadbroot 提取失败');
-        lastError = msg;
-        _log('[98260] ✗ $msg');
-        return false;
-      }
+      final msg = '无法从本机管理器 APK 提取 ksud/libadbroot（当前管理器 v$ksuAppVersion'
+          '（${ksuAppVersionCode ?? '?'}））：请确认管理器已安装且 APK 可读'
+          '（需要 lib/arm64-v8a/libksud.so 与 libadbroot.so）后重试';
+      _stage(StageId.env, StageStatus.failed, detail: 'ksud/libadbroot 提取失败');
+      lastError = msg;
+      _log('[98260] ✗ $msg');
+      return false;
     }
 
     for (final a in k98260Assets) {
       if (_stop) return false;
       final name = a.path.split('/').last;
-      if (a.source == C98260AssetSource.managerApk && mgrLibsOk) {
+      if (a.source == C98260AssetSource.managerApk) {
         // 已由 _deployKsuNativeLibsFromManagerApk 直接写到设备路径
         continue;
       }
@@ -3975,6 +3933,7 @@ class RootChain extends ChangeNotifier {
             bytes = Uint8List.fromList(utf8.encode(ksuSymsText));
             break;
           case C98260AssetSource.managerApk:
+            continue;
           case C98260AssetSource.bundled:
             final data = await rootBundle.load(a.asset);
             bytes = data.buffer.asUint8List();
@@ -4576,7 +4535,7 @@ class _KsuInfo {
   });
 }
 
-/// 模板相关操作（从 GitHub 获取 / 本地上传 / 清除 / 内置兜底）的结果（界面直接显示 [message]）
+/// 模板相关操作（从 GitHub 获取 / 本地上传 / 清除）的结果（界面直接显示 [message]）
 class KsuActionResult {
   final bool ok;
 

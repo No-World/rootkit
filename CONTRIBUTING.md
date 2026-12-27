@@ -118,7 +118,8 @@ gh api repos/No-World/rootkit/releases/generate-notes \
 - [ ] `flutter analyze` 无新增 error（基线里已有的 warning 不算）
 - [ ] `flutter test` 全绿（`build-debug` 也会跑；改 env 串/纯逻辑时先本地跑一遍）
 - [ ] CI `build-debug` 绿
-- [ ] 改了原生载荷（`assets/*.gz`、`module.ko`、`ksu_template.ko`）时，同步说明改动来源与 md5
+- [ ] 改了原生载荷（`assets/*.gz`、`module.ko` 等）时，同步说明改动来源与 md5
+      （注意：LKM 模板 / `ksud` / `libadbroot` 不内置，由 App 按管理器版本获取或从管理器 APK 提取）
 - [ ] 改了阶段逻辑时，CHANGELOG 写清「现象 → 根因 → 修法 → 验证判据」
 - [ ] **绝不提交**：签名私钥（`*.jks`）、`key.properties`、真实收款码、设备序列号/IP/口令
 

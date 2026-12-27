@@ -44,7 +44,7 @@ jobs:
           channel: stable
           cache: true
 
-      # 载荷（x645/pc/ml2/ksupatch/koquery/ksu_template/module.ko/kallsyms）已在仓库 assets/ 下
+      # 载荷（x645/pc/ml2/ksupatch/koquery/module.ko/kallsyms）已在仓库 assets/ 下；LKM 模板不内置（App 按管理器版本获取）
       - name: Decode keystore
         run: |
           mkdir -p android/keystore

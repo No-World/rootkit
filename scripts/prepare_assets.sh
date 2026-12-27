@@ -13,9 +13,10 @@
 #   third_party/kernelsu/tools/modload.c → ml2（仓库内源码；finit_module 加载器，多参数拼 uargs）
 #   ksupatch.c          → ksupatch    （UND→kallsyms 绝对地址 / 离线表）
 #   koquery.c           → koquery     （读 .ko 的 vermagic / module_layout CRC）
-#   ksu_template.ko     → 官方 KSU LKM（v3.3.2 lkm-aarch64-android16-6.12，
-#                          sha256 88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85 / 472256B）
-#   kallsyms_6.12.58.bin.gz → 离线符号表（scripts/mk_symtab.py 生成）
+#   kallsyms_6.12.58.bin.gz → 离线符号表（scripts/mk_symtab.py 生成；syms 表与 ksupatch 兑底表用）
+#
+# 注意：**仓库 / APK 不再内置 KernelSU LKM 模板**（模板跟本机管理器版本走：App 从 GitHub 获取或
+# 用户本地导入；校验/缓存见 lib/ksu_lkm.dart；文档 docs/07-ksu-332-adaptation.md）。
 set -eu
 cd "$(dirname "$0")/.."
 # LAB 可覆盖：worktree（git worktree 布局）里 ../cve-2026-64560 不存在，
@@ -38,11 +39,13 @@ $CC -c -DMODNAME='"pwn4"' -O2 -fno-pic -fno-stack-protector \
     -fno-asynchronous-unwind-tables -fno-unwind-tables -march=armv8-a \
     -o "$A/module.ko" "$LAB/pwn_mod.c"
 
-echo "[3/4] KSU LKM 模板"
-cp "$LAB/ksu_template.ko" "$A/ksu_template.ko"
+echo "[3/4] 离线符号表（若缺请手动生成）"
+if [ ! -f "$A/kallsyms_6.12.58.bin.gz" ]; then
+  echo "  缺 $A/kallsyms_6.12.58.bin.gz：请运行 python3 scripts/mk_symtab.py <kallsyms_dump> $A/kallsyms_6.12.58.bin.gz"
+fi
 
 echo "[4/4] gzip（APK 内以 .gz 存放）"
-for f in x645 pc ml2 ksupatch ksu_template.ko koquery; do
+for f in x645 pc ml2 ksupatch koquery; do
   gzip -9 -kf "$A/$f"
 done
 

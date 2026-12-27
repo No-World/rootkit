@@ -6,29 +6,32 @@ Author: weishu
 Upstream: https://github.com/tiann/KernelSU
 License: GNU General Public License v2.0 (see COPYING)
 
-Distributed binaries
---------------------
+Bundled binaries
+----------------
 
-File:    assets/ksu_template.ko
-Origin:  KernelSU v3.3.2 release asset
-URL:     https://github.com/tiann/KernelSU/releases/download/v3.3.2/lkm-aarch64-android16-6.12_kernelsu.ko
-SHA256:  88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85 (472256 bytes)
-         strings: "welcome to KernelSU version 32767" (versionCode 32767), UAPI 7
+This repository / APK does **NOT** bundle any KernelSU binaries (no LKM template, no
+ksud, no libadbroot). At runtime RootKit follows the user's installed KernelSU manager
+version:
 
-The file in this repository is byte-identical to the official v3.3.2 asset.
-The gzip copy `assets/ksu_template.ko.gz` has SHA256
-8896d475aec20a7b05d90e2c48ecb6b9b92b37031af5b0286973d691b3c36991.
+- the LKM template is downloaded from the official GitHub Release
+  (`https://github.com/tiann/KernelSU/releases/tag/v<manager versionName>`, asset such as
+  `lkm-aarch64-android16-6.12_kernelsu.ko`) or imported locally by the user, then validated
+  (ELF64 aarch64 + embedded `welcome to KernelSU version <versionCode>` == manager
+  versionCode);
+- `ksud` (`libksud.so`) and `libadbroot.so` are extracted at runtime from the user's
+  installed KernelSU manager APK (`me.weishu.kernelsu`, `lib/arm64-v8a/*.so`).
 
-File:    assets/98260/ksud_kernelsu.manager.gz
-Origin:  lib/arm64-v8a/libksud.so from KernelSU_v3.3.2_32767-release.apk
-         (same v3.3.2 release)
-SHA256:  dacf0587ff08246d688085a10afc15fd6391569e5ec31ec55b8e7fdaa60d1b7e (gz)
-         08f891d2a58e530458d9ee0554734a351449a9b9b5929fe30287fc728b133bc4 (raw, 5427408 bytes)
+They are used on the user's device only, are not redistributed here, and remain under
+KernelSU's GPL-2.0 license.
 
-File:    assets/98260/libadbroot.so.gz
-Origin:  lib/arm64-v8a/libadbroot.so from KernelSU_v3.3.2_32767-release.apk
-SHA256:  fc6111adae1c5e478a5f2fb9001f178cf708bc63abd7c9b5405f3ff80adfec71 (gz)
-         e46735c0fcdfe580a57d5dec683c32b49782230b1532a4a8e314e904f0e70ef5 (raw, 9632 bytes)
+For reference (development / tests), the KernelSU v3.3.2 release assets are:
+
+    lkm-aarch64-android16-6.12_kernelsu.ko
+      SHA256  88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85 (472256 bytes)
+      strings: "welcome to KernelSU version 32767", KERNEL_SU_UAPI_VERSION=7
+    KernelSU_v3.3.2_32767-release.apk
+      lib/arm64-v8a/libksud.so     5427408 bytes
+      lib/arm64-v8a/libadbroot.so  9632 bytes
 
 Corresponding source
 --------------------
@@ -44,16 +47,15 @@ License:         third_party/kernelsu/COPYING (GPL-2.0)
 Modifications
 -------------
 
-The shipped `.ko` is byte-identical to the official v3.3.2 asset. No changes
-were made to the KernelSU source in this repository.
-
-At runtime, RootKit's MIT-licensed tools modify the loaded image:
+No KernelSU binaries are distributed by this repository; the included source is
+unmodified upstream. At runtime, RootKit's MIT-licensed tools modify the loaded image:
 
 - `tools/ksupatch.c` rewrites undefined symbol entries to `SHN_ABS` addresses
   from the target kernel's symbol table (and rewrites vermagic / SHN_XINDEX).
 - `tools/modload.c` calls `finit_module`.
-- The 98260 route additionally uses RootKit's own `rk98260_kopatch` +
-  `assets/98260/syms_61258.txt` to patch the template per boot (see docs/06).
+- The 98260 route additionally uses RootKit's own `rk98260_kopatch` + a runtime-generated
+  syms table (template UND symbols + `assets/kallsyms_6.12.58.bin.gz`) to patch the
+  template per boot (see docs/06).
 
 These tools are not part of KernelSU and are not required to build the LKM.
 

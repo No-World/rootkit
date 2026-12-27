@@ -3,13 +3,12 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rootkit/chain.dart';
 import 'package:rootkit/ksu_lkm.dart';
-import 'package:rootkit/version.dart';
 
 /// KernelSU LKM 模板「就绪闸」的离线单测（不联网、不需要设备）：
 ///   · 没就绪不允许 `start()`；
 ///   · 缺失/不一致 ⇒ `ksuTemplateNeedsPrompt == true`（界面弹窗让用户选「从 GitHub 获取 / 本地上传 / 取消」）；
 ///   · 98260 路线还要求 syms 表可用；
-///   · 内置兜底只在管理器版本 == 内置版本（3.3.2 / 32767）时可选。
+///   · 模板不内置（只能从 GitHub / 本地上传 / 同版本缓存得到）。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -104,24 +103,6 @@ void main() {
     expect(c.ksuTemplateNeedsPrompt, isTrue);
     expect(c.ksuTemplateNotReadyReason, contains('从 GitHub 获取 LKM 失败'));
     expect(c.ksuTemplateChipText, 'LKM 未就绪');
-  });
-
-  test('内置兜底模板只在管理器 versionName/versionCode 正好是 3.3.2/32767 时可选', () async {
-    final c = fresh();
-    expect(c.ksuBundledTemplateSelectable, isFalse);
-    // 不可选时直接拒绝（不读 assets、不需要设备）
-    final r0 = await c.useBundledKsuTemplate();
-    expect(r0.ok, isFalse);
-    expect(r0.message, contains('不能使用'));
-
-    c.ksuAppInstalled = true;
-    c.ksuAppVersion = kKsuBundledTemplateVersion;
-    c.ksuAppVersionCode = kKsuBundledTemplateVersionCode;
-    expect(c.ksuBundledTemplateSelectable, isTrue);
-
-    c.ksuAppVersion = '3.3.3';
-    c.ksuAppVersionCode = 32768;
-    expect(c.ksuBundledTemplateSelectable, isFalse);
   });
 
   test('上行下载中的状态文案（downloading）', () async {

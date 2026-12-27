@@ -1,7 +1,7 @@
-# KernelSU v3.3.2 binaries distributed by this repository
-# Upstream source tarball SHA256:
+# 本仓库 / APK 不再分发 KernelSU 二进制（无 LKM 模板、无 ksud、无 libadbroot）：
+#   · LKM 模板由 App 按本机管理器版本从官方 GitHub Release 获取（或用户本地导入）；
+#   · ksud / libadbroot 从用户已安装的 KernelSU 管理器 APK 提取；
+#   · syms 表运行期用模板 UND + assets/kallsyms_6.12.58.bin.gz 生成。
+# 运行期获取的官方文件校验值记录在 NOTICE（asset.digest sha256 由 App 下载时强制比对）。
+# 上游源码 tarball（v3.3.2）SHA256：
 # a4e14f76f04569cc18cb32b8b6b75c3c4613d2964b75ddf19eafa4edeb47e4b3
-88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85  assets/ksu_template.ko
-8896d475aec20a7b05d90e2c48ecb6b9b92b37031af5b0286973d691b3c36991  assets/ksu_template.ko.gz
-dacf0587ff08246d688085a10afc15fd6391569e5ec31ec55b8e7fdaa60d1b7e  assets/98260/ksud_kernelsu.manager.gz
-fc6111adae1c5e478a5f2fb9001f178cf708bc63abd7c9b5405f3ff80adfec71  assets/98260/libadbroot.so.gz

@@ -233,7 +233,7 @@ int _indexOfBytes(Uint8List hay, List<int> needle, int start) {
   return -1;
 }
 
-/// LKM 内容校验结果（在线下载 / 缓存 / 上传 / 内置兜底都走同一套）
+/// LKM 内容校验结果（在线下载 / 缓存 / 上传都走同一套）
 class KsuLkmCheck {
   final bool ok;
 
@@ -258,7 +258,7 @@ class KsuLkmCheck {
   });
 }
 
-/// 校验一个 KernelSU LKM 字节流（在线下载 / 缓存 / 上传 / 内置兜底统一入口）：
+/// 校验一个 KernelSU LKM 字节流（在线下载 / 缓存 / 上传统一入口）：
 ///   · 不是 HTML 错误页；
 ///   · ELF64 小端、`e_machine == AArch64`；
 ///   · 含 `welcome to KernelSU version <N>`，且 N == [expectedVersionCode]（= 管理器 versionCode）。
@@ -467,8 +467,7 @@ enum KsuTemplateSource {
   none('未解析'),
   uploaded('本地上传'),
   cache('同版本缓存'),
-  download('GitHub 在线下载'),
-  bundled('内置兜底');
+  download('GitHub 在线下载');
 
   const KsuTemplateSource(this.label);
   final String label;
