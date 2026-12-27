@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -11,10 +10,12 @@ import 'package:rootkit/ksu_version_gate.dart';
 ///   · `checkKsuLkmMatchesManager`：LKM 内嵌 `welcome to KernelSU version <N>` 的 N 必须等于
 ///     当前管理器 versionCode（ELF64 aarch64 + 不是 HTML）；
 ///   · `checkKsuKernelInfo`：加载后 `ksud debug info` 的 version 必须等于管理器 versionCode。
+///
+/// 注：仓库不再内置 LKM 模板（见 docs/07），这里用合成的最小 ELF64 aarch64 字节串做夹具。
 void main() {
   late Uint8List lkm332;
   setUpAll(() {
-    lkm332 = Uint8List.fromList(File('assets/ksu_template.ko').readAsBytesSync());
+    lkm332 = syntheticLkm(versionCode: 32767);
   });
 
   group('解析 versionName（Honor 的 v 前缀坑）', () {
@@ -98,7 +99,7 @@ void main() {
   });
 
   group('LKM ↔ 管理器 一致性（checkKsuLkmMatchesManager）', () {
-    test('assets/ksu_template.ko（v3.3.2 / 32767）对管理器 32767 -> ok', () {
+    test('合法 ELF64 aarch64 LKM（合成，内嵌 version 32767）对管理器 32767 -> ok', () {
       final r = checkKsuLkmMatchesManager(managerVersionCode: 32767, lkm: lkm332);
       expect(r.ok, isTrue);
       expect(r.versionCode, 32767);
@@ -212,4 +213,22 @@ void main() {
     expect(looksLikeHtmlBytes(lkm332), isFalse);
     expect(extractKsuWelcomeVersion(lkm332), 32767);
   });
+}
+
+/// 合成最小 ELF64 aarch64 + `welcome to KernelSU version <N>`（测试夹具；仓库不再内置真实 LKM）。
+Uint8List syntheticLkm({int versionCode = 32767}) {
+  final marker = 'welcome to KernelSU version $versionCode';
+  final b = Uint8List(128 + marker.length);
+  b[0] = 0x7f;
+  b[1] = 0x45;
+  b[2] = 0x4c;
+  b[3] = 0x46;
+  b[4] = 2; // ELFCLASS64
+  b[5] = 1; // little-endian
+  b[18] = 183; // e_machine = AArch64
+  final m = marker.codeUnits;
+  for (var i = 0; i < m.length; i++) {
+    b[128 + i] = m[i];
+  }
+  return b;
 }

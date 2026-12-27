@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../../chain.dart';
 import '../../ksu_lkm.dart';
-import '../../version.dart';
 
 /// KernelSU LKM 模板弹窗（owner：**不自动下载**；缺失/不一致时弹窗让用户选）
 ///
@@ -17,9 +16,6 @@ import '../../version.dart';
 ///   2. **本地上传 LKM** —— SAF 选本地 `.ko`（同一套校验：ELF64 aarch64 +
 ///      `welcome to KernelSU version <versionCode>` 与当前管理器一致），通过后存为当前缓存；
 ///   3. **取消** —— 什么都不做。
-///
-/// 额外：当内置兜底模板（v3.3.2）与当前管理器版本一致时，提供一个「使用内置模板」小按钮（断网兜底，
-/// **不自动选**）。
 Future<void> showKsuLkmDialog(
   BuildContext context,
   RootChain chain, {
@@ -94,16 +90,6 @@ class _KsuLkmDialogState extends State<_KsuLkmDialog> {
     await _afterAction(r);
   }
 
-  Future<void> _useBundled() async {
-    if (_working) return;
-    setState(() {
-      _working = true;
-      _msg = null;
-    });
-    final r = await widget.chain.useBundledKsuTemplate();
-    await _afterAction(r);
-  }
-
   @override
   Widget build(BuildContext context) {
     final c = widget.chain;
@@ -170,24 +156,6 @@ class _KsuLkmDialogState extends State<_KsuLkmDialog> {
                     Text(_msg!,
                         style: const TextStyle(
                             fontSize: 11, color: Colors.white70)),
-                  ],
-                  if (c.ksuBundledTemplateSelectable) ...[
-                    const SizedBox(height: 6),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                          minimumSize: const Size(0, 28),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        onPressed: _working ? null : _useBundled,
-                        icon: const Icon(Icons.inventory_2_outlined, size: 15),
-                        label: const Text(
-                            '使用内置 v$kKsuBundledTemplateVersion 模板（断网兜底，与在线资产逐字节一致）',
-                            style: TextStyle(fontSize: 11)),
-                      ),
-                    ),
                   ],
                 ],
               ),

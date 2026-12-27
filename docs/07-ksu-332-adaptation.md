@@ -8,26 +8,26 @@
 > 自动生成 98260 的 syms 表 → ksud/libadbroot 从管理器 APK 现提取。
 > 版本闸从「必须 = 3.3.2 / 32767」改为「**管理器版本 ↔ LKM 版本互相一致**」。
 >
-> 本文同时保留 2026-12-26 的 v3.3.2 适配事实与真机验证记录（见 §12–§13）；内置
-> `assets/ksu_template.ko(.gz)` 仍作为 v3.3.2 的**可选兜底/测试种子**（不自动使用）。
+> 本文同时保留 2026-12-26 的 v3.3.2 适配记录与真机验证记录（见 §12–§13）。
+> 随后按 owner 要求**彻底移除内置 LKM / ksud / libadbroot / syms 表**（仓库与 APK 不带任何 KernelSU 二进制）：
+> 模板只能来自 GitHub 获取 / 本地上传 / 同版本缓存；缺模板由「未就绪」拦住。
 
 ## 1. 总览（改了哪些行为）
 
 | 项 | 旧（写死 v3.3.2） | 新（跟管理器版本走） |
 |---|---|---|
-| 模板来源 | `assets/ksu_template.ko(.gz)` 写死 v3.3.2 | 按管理器 `versionName` 取 GitHub Release `v<versionName>` 的 `lkm-<arch>-android<NN>-<a.b>_kernelsu.ko`；或用户本地上传 `.ko`；或内置 v3.3.2 兜底（仅管理器 = 3.3.2 时可选） |
+| 模板来源 | `assets/ksu_template.ko(.gz)` 写死 v3.3.2（已删除） | 按管理器 `versionName` 取 GitHub Release `v<versionName>` 的 `lkm-<arch>-android<NN>-<a.b>_kernelsu.ko`；或用户本地上传 `.ko`；**不内置兜底** |
 | 版本闸 | `kKsuManagerVersion=3.3.2` / `kKsuManagerVersionCode=32767` 严格相等 | 读到的管理器 versionName/versionCode **只要求可读**；校验 LKM 内嵌 `welcome to KernelSU version <N>` 的 **N == 管理器 versionCode**；加载后 `ksud debug info` 的 `version == 管理器 versionCode` |
 | 98260 syms 表 | `assets/98260/syms_61258.txt` 写死（3.3.2 的 245 行） | 运行期用**模板 `.symtab` 的 UND 名单 + `assets/kallsyms_6.12.58.bin.gz`** 生成（= `scripts/ksu98260_syms.py` 的 Dart 实现；保留 `_printk` 等 4 个辅助符号） |
-| 98260 ksud / libadbroot | 写死 `assets/98260/*.gz`（3.3.2 APK 文件） | 从**本机管理器 APK**（`pm path me.weishu.kernelsu` → `lib/arm64-v8a/libksud.so` / `libadbroot.so`）现提取；提取失败且管理器 = 3.3.2 才回退内置 gz（打日志） |
-| 64560 模板 | `assets/ksu_template.ko.gz` | 同运行期模板（`_run64560Env` 用它写 `/data/local/tmp/rk/ksu_template.ko`）；用 UND 解析检查离线表覆盖率（ksupatch 主路径/兜底都覆盖） |
+| 98260 ksud / libadbroot | 写死 `assets/98260/*.gz`（3.3.2 APK 文件，已删除） | 从**本机管理器 APK**（`pm path me.weishu.kernelsu` → `lib/arm64-v8a/libksud.so` / `libadbroot.so`）现提取；提取失败直接报错（**无内置兜底**） |
+| 64560 模板 | `assets/ksu_template.ko.gz`（已删除） | 同运行期模板（`_run64560Env` 用它写 `/data/local/tmp/rk/ksu_template.ko`）；用 UND 解析检查离线表覆盖率（ksupatch 主路径/兜底都覆盖） |
 | 下载时机 | — | **不自动下载**：启动只检查本地缓存/上传；缺失/不一致 ⇒ 弹窗让用户选「从 GitHub 获取（进度条）/ 本地上传 / 取消」；未就绪不允许开始；预检再确认一次 |
 
 ## 2. 流程（启动 → 就绪闸 → 预检）
 
 纯 Dart 逻辑在 `lib/ksu_lkm.dart`、`lib/ksu_syms.dart`、`lib/ksu_version_gate.dart`；
 编排在 `lib/chain.dart`（`checkKsuTemplate` / `_resolveLocalKsuTemplate` /
-`fetchKsuTemplateFromGitHub` / `uploadKsuTemplateBytes` / `useBundledKsuTemplate` /
-`clearKsuTemplateCache`）。
+`fetchKsuTemplateFromGitHub` / `uploadKsuTemplateBytes` / `clearKsuTemplateCache`）。
 
 1. **启动 / Shizuku 授权后**（`main.dart`）：`checkKsuTemplate()` **只查本地**（不联网）：
    - `_queryKsuInfoShell()` 一次读：管理器装没装、versionName、versionCode、`/data/adb/ksu`、su、
@@ -48,8 +48,6 @@
    - **本地上传 LKM** → `pickAndUploadKsuTemplate()`（SAF `ACTION_OPEN_DOCUMENT`，上行 8MB 上限），
      通过同一套校验后存为当前模板（来源「本地上传」）；
    - **取消** → 什么都不做。
-   - 当内置兜底模板（v3.3.2 / 32767）与当前管理器版本一致时，额外给一个「使用内置 v3.3.2 模板」小按钮
-     （断网兜底，**不自动选**）。
 3. **开始按钮**（`ui/bottom_bar.dart` + `main.dart _onStart`）：模板未就绪时按钮仍可点但不会开始，
    而是弹上面那个弹窗；按钮文案「获取 LKM 后开始」，上方显示未就绪原因。`RootChain.start()` 里也有守卫
    （`!ksuTemplateReady` ⇒ 直接返回并写 `lastError`）。
@@ -76,7 +74,7 @@
 
 ## 4. 下载 / 上传统一校验（`validateKsuLkmBytes`）
 
-在线下载、设备缓存、本地上传、内置兜底都走同一个函数：
+在线下载、设备缓存、本地上传都走同一个函数：
 1. 非空；
 2. **不是 HTML**（首字节 `<` 或前 1KB 含 `<html`/`<!doctype`/`<head` ⇒ 网络拦截/限流页）；
 3. 文件头是 ELF，`EI_CLASS=2`（ELF64）、`EI_DATA=1`（小端）、`e_machine=183`（AArch64）；
@@ -90,7 +88,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `lkm_<assetName>_v<versionName>_c<versionCode>.ko` | 按版本区分的下载/兜底/上传缓存（key 含内核资产名 + 管理器版本名 + versionCode） |
+| `lkm_<assetName>_v<versionName>_c<versionCode>.ko` | 按版本区分的下载/上传缓存（key 含内核资产名 + 管理器版本名 + versionCode） |
 | `uploaded.ko` + `uploaded.json` | 本地上传模板 + meta（`name/versionName/versionCode/sha256/size/savedAt`） |
 
 - **管理器升级 / 降级 / 卸载重装**：版本变了 ⇒ 缓存 key 不命中，`purgeCacheExcept` 清掉旧 `lkm_*.ko`；
@@ -110,7 +108,8 @@
   BigInt 计算 64 位地址）；`keep = kKsu98260SymsKeep = [_printk, fsnotify_put_group, init_cred, ksys_unshare]`
   （前 3 个之外的额外 3 个是历史遗留；`_printk` 是 rk98260 算 KASLR slide 必需）；
 - 缺符号 / 缺 `_printk` ⇒ `ok=false` 并列出缺失名字；98260 预检直接拦截（否则 kopatch 会 `MISSING>0`）；
-  v3.3.2 模板生成结果与 bundled `assets/98260/syms_61258.txt` 逐字节一致（245 行）。
+  v3.3.2 当时的模板生成结果曾与旧内置 `assets/98260/syms_61258.txt`（245 行）逐字节一致；该内置表已删除，
+  现测试用合成 ELF64 `.symtab` + 真实离线表校验生成逻辑（见 `test/ksu_syms_test.dart`）。
 
 **64560 路线也检查**（`ksuUndCoverage`）：同一份 UND 解析 + 离线表算覆盖率并写日志。
 `ksupatch` 的用法（`assets/ksupatch` 是 P1-10 新构建，`third_party/kernelsu/tools/ksupatch.c` 文本较旧）：
@@ -131,9 +130,7 @@
 - 否则 `unzip -l "$A" | grep -oE '[^ ]*libksud[.]so$'` 找 zip 条目（如 `lib/arm64-v8a/libksud.so`），
   `unzip -p "$A" <entry>` 解出；
 - 校验 `head -c 4` 是 `7f454c46`（ELF）、ksud > 200KB、libadbroot > 1KB；失败删掉半截文件并返回 false；
-- 兜底：只有当前管理器 `versionName/versionCode == v3.3.2/32767` 时才允许用内置
-  `assets/98260/{ksud_kernelsu.manager.gz,libadbroot.so.gz}`（并打日志「回退内置 v3.3.2 资产」）；
-  其他版本提取失败 ⇒ 98260 env 直接失败（提示管理器 APK 不可读）。
+- **无内置兜底**：提取失败 → 98260 env 直接失败（提示管理器 APK 不可读；不再有 3.3.2 内置 gz 资产）。
 - 64560 的 `_ksuUserspaceInstall()` 同样支持从 APK 提取（原来只找 `$B/lib/*`），
   执行 `$lib/libksud.so install --libadbroot $lib/libadbroot.so --data-path /data/user_de/0/me.weishu.kernelsu`。
 
@@ -148,17 +145,16 @@
   `version == 管理器 versionCode`，`uapi_version` 必须读到（给出 `expectedUapiVersion` 时才严格比）；
   64560 在 `_run64560Verify`、98260 在 `_apply98260Result` 成功分支 / `_run98260Verify` 里调用；
 - `lib/version.dart`：删除 `kKsuManagerVersion` / `kKsuManagerVersionCode` / `kKsuKernelVersion` /
-  `kKsuUapiVersion`；只保留内置兜底常量 `kKsuBundledTemplateVersion = '3.3.2'`、
-  `kKsuBundledTemplateVersionCode = 32767`、`kKsuBundledTemplateSha256 = 88dfa463…`（仅在可选兜底/测试用）；
+  `kKsuUapiVersion`，并且**不保留任何内置兜底常量**（`kKsuBundledTemplate*` 也已删除：仓库/APK 不内置 LKM）；
   `kKsuForceFeatures = 'shell_su_adb_only:0'` 与 `kKsuLoadUargs` 不变。
 
 ## 9. 两条路线接入
 
-- **64560**：`_run64560Env` 部署 `ksu_template.ko` 用 `ksuTemplateBytes`（不再读内置 gz，除非异常回退）；
+- **64560**：`_run64560Env` 部署 `ksu_template.ko` 用 `ksuTemplateBytes`（不再读任何内置 gz；模板未就绪则失败）；
   `_run64560Ksu` 日志打印模板版本/来源/资产/sha256；`_verifyKsuKernel` 期望 `version == 管理器 versionCode`。
 - **98260**：`_deploy98260Assets` 用 `k98260Assets` 的 `source` 字段：
   `template` → `ksuTemplateBytes`；`syms` → `ksuSymsText`（UTF-8）；`managerApk` → 管理器 APK 提取
-  （成功就跳过内置部署）；其余 `bundled`。`chain98260_env.dart` 增加 `C98260AssetSource`。
+  （失败直接报错，无内置兜底）；其余 `bundled`（asset 字段仅存于这 5 件）。`chain98260_env.dart` 增加 `C98260AssetSource`。
 - 资产部署仍按 md5 比对跳过重复写入（内容变化会重写；换模板/换管理器版本自动触发）。
 
 ## 10. UI / 入口
@@ -167,8 +163,7 @@
 - 底部「开始越狱」：未就绪时显示「获取 LKM 后开始」+ 原因行；点击弹「KernelSU LKM 模板」弹窗（不启动链）。
 - 选项页新增「KernelSU LKM 模板」区块：当前状态/来源/资产/sha256/符号表覆盖 + 「从 GitHub 获取 / 重试」、
   「本地上传 .ko」、「清除 LKM 缓存」。
-- 弹窗（`ui/dialogs/ksu_lkm_dialog.dart`）：「从 GitHub 获取（进度条）」「本地上传 LKM」「取消」；
-  管理器正好是 v3.3.2 时多一个「使用内置 v3.3.2 模板」小按钮（断网兜底）。
+- 弹窗（`ui/dialogs/ksu_lkm_dialog.dart`）：「从 GitHub 获取（进度条）」「本地上传 LKM」「取消」。
 - 原生通道（`MainActivity.kt` / `lib/shizuku.dart`）：`pickKo` → SAF `ACTION_OPEN_DOCUMENT`
   （`*/*`，无需存储权限；读上限 8MB；`onActivityResult` 回传 `{name, size, b64}`）；不引第三方插件。
 
@@ -177,7 +172,7 @@
 - 新增：`lib/ksu_lkm.dart`（资产名、Release 解析、HTTP 取 Release/下载、LKM 校验、按版本缓存/上传存储、
   状态/来源枚举）、`lib/ksu_syms.dart`（ELF UND 解析、离线表、syms 生成、覆盖率）、
   `lib/ui/dialogs/ksu_lkm_dialog.dart`。
-- 修改：`lib/ksu_version_gate.dart`（新语义）、`lib/version.dart`（删硬编码常量/留兜底常量）、
+- 修改：`lib/ksu_version_gate.dart`（新语义）、`lib/version.dart`（删硬编码常量 + 删内置兜底常量）、
   `lib/chain.dart`（模板就绪闸、弹窗/上传/GitHub 获取/清除、预检再确认、64560/98260 部署、
   ksud 提取、内核侧核对按管理器 versionCode）、`lib/chain98260_env.dart`（`source` 字段）、
   `lib/shizuku.dart` + `MainActivity.kt`（`pickKo`）、`lib/main.dart`（启动检查/弹窗/开始回调）、
@@ -187,21 +182,22 @@
   `flutter test` 全绿、`flutter analyze` 无 error。
 - 文档：`README.md`、`docs/01`、`docs/02`、`docs/06`、`docs/07`（本文）、`CHANGELOG.md`。
 
-## 12. 保留的 v3.3.2 适配事实（内置兜底/历史）
+## 12. 保留的 v3.3.2 适配记录（历史；内置资产已删除）
 
-- 内置兜底模板 `assets/ksu_template.ko(.gz)` = 官方 v3.3.2 `lkm-aarch64-android16-6.12_kernelsu.ko`
-  （SHA256 `88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85`、472256 B、242 个具名 UND、
-  strings `welcome to KernelSU version 32767`、`.modinfo` `vermagic=6.12.76-4k`）；
-- 98260 内置兜底资产（v3.3.2 APK）：`ksud_kernelsu.manager.gz`（5427408 B，md5 `76f80f27…`，UAPI 7）、
-  `libadbroot.so.gz`（9632 B，md5 `dcbc30e5…`）、`syms_61258.txt`（245 行 = 242 UND + 3 额外）；
-- `third_party/kernelsu/source/kernel/` = v3.3.2 源码（tag `v3.3.2`、commit `fdd2012b…`），
-  NOTICE/SHA256SUMS 等同步；
+- 参考（开发/早期兜底用；**已从仓库 / APK 删除**）：v3.3.2 官方
+  `lkm-aarch64-android16-6.12_kernelsu.ko`（SHA256 `88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85`、
+  472256 B、242 个具名 UND、strings `welcome to KernelSU version 32767`、`.modinfo` `vermagic=6.12.76-4k`）；
+- 当时内置过的 v3.3.2 资产（**已删除**；运行期改为从管理器 APK 提取 / 模板 UND 生成）：
+  `ksud_kernelsu.manager.gz`（5427408 B，md5 `76f80f27…`，UAPI 7）、`libadbroot.so.gz`（9632 B，md5 `dcbc30e5…`）、
+  `syms_61258.txt`（245 行 = 242 UND + 3 额外）；
+- `third_party/kernelsu/source/kernel/` = v3.3.2 源码（tag `v3.3.2`、commit `fdd2012b…`）；
+  NOTICE / SHA256SUMS 已改为说明「本仓库/APK 不再分发 KernelSU 二进制」；
 - v3.3.2 关键差异：`KERNEL_SU_UAPI_VERSION = 7`（3.3.1 为 5）；features 不变（`shell_su_adb_only` id 6）；
   包名固定 `me.weishu.kernelsu`；`sucompat` `/system/bin/su`→`/data/adb/ksud`；
   `ksud install --libadbroot --data-path` 不变；`kobject_del` 隐藏 sysfs 不变；
 - 强制 feature：`allow_shell=1 force_feature=shell_su_adb_only:0`（64560 uargs + 98260 `KSU_FORCE_FEATURES`），
   **不加** `adb_root:1`；
-- 脚本：`scripts/ksu98260_syms.py`（Dart 实现的对照/主机工具）、`scripts/prepare_assets*.sh`（3.3.2 兜底资产）。
+- 脚本：`scripts/ksu98260_syms.py`（Dart 实现的对照/主机工具）、`scripts/prepare_assets*.sh`（已不再生成内置 LKM / ksud / syms）。
 
 ## 13. 真机验证记录
 
@@ -229,7 +225,7 @@
 
 | 验证项 | 实测结果 |
 |---|---|
-| 首次无缓存启动 | 启动后自动弹「KernelSU LKM 模板」弹窗：正文「没有 LKM 缓存（管理器 v3.3.2 / 32767）…（lkm-aarch64-android16-6.12_kernelsu.ko）…」；按钮「从 GitHub 获取」「本地上传 LKM」「取消」（管理器 = 3.3.2 时多一个「使用内置 v3.3.2 模板（断网兜底…）」小按钮）；状态胶囊 `LKM 需获取`，底部 `KernelSU LKM 未就绪：没有 LKM 缓存（管理器 v3.3.2 / 32767）` + 按钮「获取 LKM 后开始」。日志：`[ksu] 检查本地 LKM 模板（启动）：管理器 v3.3.2（32767）` → `[ksu] 没有 LKM 缓存（管理器 v3.3.2 / 32767） ⇒ 需要用户选择：从 GitHub 获取 / 本地上传 / 取消` |
+| 首次无缓存启动 | 启动后自动弹「KernelSU LKM 模板」弹窗：正文「没有 LKM 缓存（管理器 v3.3.2 / 32767）…（lkm-aarch64-android16-6.12_kernelsu.ko）…」；按钮「从 GitHub 获取」「本地上传 LKM」「取消」（当时版本还带一个「使用内置 v3.3.2 模板（断网兜底…）」小按钮；该内置兜底入口后续已移除）；状态胶囊 `LKM 需获取`，底部 `KernelSU LKM 未就绪：没有 LKM 缓存（管理器 v3.3.2 / 32767）` + 按钮「获取 LKM 后开始」。日志：`[ksu] 检查本地 LKM 模板（启动）：管理器 v3.3.2（32767）` → `[ksu] 没有 LKM 缓存（管理器 v3.3.2 / 32767） ⇒ 需要用户选择：从 GitHub 获取 / 本地上传 / 取消` |
 | 点「取消」→ 再点开始 | 弹窗关闭（无副作用）；点底部「获取 LKM 后开始」→ **弹窗再次弹出**、链未启动（无 `[start]` 执行、状态仍空闲）。 |
 | 「从 GitHub 获取」+ 进度条 | 弹窗内出现进度条 + 文案：`正在查询 GitHub Release v3.3.2…` → `正在下载 lkm-aarch64-android16-6.12_kernelsu.ko（2% · 9/461KB）…` → `96% · 446/461KB`；完成后弹窗自动关闭、状态胶囊 `LKM v3.3.2 / 32767 就绪`、按钮恢复「开始越狱」。日志：`[ksu] 下载 lkm-aarch64-android16-6.12_kernelsu.ko（461KB · digest sha256 88dfa463958…) ← https://github.com/tiann/KernelSU/releases/download/v3.3.2/lkm-aarch64-android16-6.12_kernelsu.ko`、`[ksu] syms 表：模板 UND=242 · 保留额外 3 · 共 245 行（含 _printk）`、`[ksu] ✓ LKM v3.3.2 / 32767 就绪（GitHub 在线下载 · lkm-aarch64-android16-6.12_kernelsu.ko · 461KB）`。缓存文件：`/data/user/0/com.noworld.rootkit.debug/files/ksu_template/lkm_lkm-aarch64-android16-6.12_kernelsu.ko_v3.3.2_c32767.ko`（472256 B，md5 `0b8cb9cd…` = 官方模板）。 |
 | 命中缓存重启 | 重启 App：无弹窗；日志 `[ksu] 检查本地 LKM 模板（启动）：管理器 v3.3.2（32767）` → `[ksu] syms 表：… 245 行` → `[ksu] ✓ LKM v3.3.2 / 32767 就绪（同版本缓存 · …）`；胶囊 `LKM v3.3.2 / 32767 就绪`。 |
@@ -241,7 +237,7 @@
 | ksu_load.log | `table symbols=245 slide=0x26e3400000 release=6.12.58-…`；`symbols(placeholders)=242 patched=242 missing=0 kcfi_kept=0`；`VERMAGIC=6.12.58-…`；`PATCHED=242 MISSING=0 REPAIRED=0`；`KO_PATCH_RC=0`；`KSU_FINIT ok=1 rc=0 errno=0 params=[allow_shell=1 force_feature=shell_su_adb_only:0]`；`KSU_MODS=1`；`KSU_MODE=install SU_ENABLE=1 KSU_STEPS=install,feature,post-fs-data,service,boot-completed,sepolicy,resetprop,initrc,su`；`KSU_INSTALL_RC=0 / KSU_FEATURE_RC=0 / KSU_PFD_RC=0 / KSU_SVC_RC=0 / KSU_BC_RC=0 / KSU_SEPOLICY_RC=0 / KSU_RESETPROP_RC=0 / KSU_INITRC_RC=0`；`/system/bin/su` 5427408B；`kernelsu 253952 1 - Live …`；`SU_ID_RC=0 / SU_CTX_RC=0`（`context=u:r:ksu:s0`）。 |
 | 加载后验证 | `su -c id` = `uid=0(root) … context=u:r:ksu:s0`；`ksud debug info` = `version: 32767 / flags: 0x5 / uapi_version: 7 / features: 0x7 / lkm: true / bundled: false / late_load: true / runtime_mode: late-load`；`ksud feature get shell_su_adb_only` = `Value: 0 / Status: disabled / Forced: by boot config`，`feature check` = `forced`；App 状态条 `KSU 已加载 · 管理器 v3.3.2(32767) · su ✓ · 资产 0/9`（成功后清理）。 |
 | 真机发现并修复的问题 | ① `fetchKsuRelease` 拼成 `/releases/v3.3.2`（漏 `/tags/`）→ 真机 404「GitHub 上没有 KernelSU v3.3.2 的 Release」；修复为 `/releases/tags/v<versionName>`，并让 loopback 单测断言请求路径就是 `/repos/tiann/KernelSU/releases/tags/v3.3.2`。② 模板就绪后建议卡仍显示旧的「KernelSU LKM 模板未就绪」→ `_setKsuTemplateState` 在非运行状态下刷新 `_advice()`。 |
-| 未在真机覆盖 | 64560 路线真机（保留到后续；本轮只跑 98260）；「清除 LKM 缓存」按钮真机点击（代码路径已单测覆盖）；「使用内置 v3.3.2 模板」按钮真机点击。管理器升级/降级见 §13.3。 |
+| 未在真机覆盖 | 64560 路线真机（保留到后续；本轮只跑 98260）；「清除 LKM 缓存」按钮真机点击（代码路径已单测覆盖）。管理器升级/降级见 §13.3。（当时验证的内置兜底按钮后续已按 owner 要求移除） |
 
 ### 13.3 2026-12-27（MLY-AN00 / 6.12.58）· 管理器降级/升级测试（3.3.2 ↔ 3.3.1）✅
 
@@ -252,7 +248,7 @@
 | 步骤 | 结果 |
 |---|---|
 | 降级到 3.3.1（保留数据/缓存） | `adb install -d -r` 被拒：`INSTALL_FAILED_VERSION_DOWNGRADE`（`-d` 对非 debuggable 包无效）；改用 **root `su -c 'pm install -r -d /data/local/tmp/ksu331.apk'`** 成功（未卸载、数据保留）→ `versionName=v3.3.1 / versionCode=32680`。 |
-| 开 App 检测不一致 | 启动：`[ksu] 检查本地 LKM 模板（启动）：管理器 v3.3.1（32680）` → `[ksu] 当前管理器 v3.3.1（32680）与已上传的 LKM 不一致（上传时管理器 v3.3.2 / 32767） ⇒ 作废已上传的模板` → `⇒ 需要用户选择：从 GitHub 获取 / 本地上传 / 取消`；弹窗首句「当前管理器 v3.3.1（32680）与已上传的 LKM 不一致（上传时管理器 v3.3.2 / 32767）」；无「内置 v3.3.2 兜底」按钮（管理器 ≠ 3.3.2）；旧上传模板（`uploaded.ko/json`，3.3.2）被删除（`ksu_template/` 清空）。 |
+| 开 App 检测不一致 | 启动：`[ksu] 检查本地 LKM 模板（启动）：管理器 v3.3.1（32680）` → `[ksu] 当前管理器 v3.3.1（32680）与已上传的 LKM 不一致（上传时管理器 v3.3.2 / 32767） ⇒ 作废已上传的模板` → `⇒ 需要用户选择：从 GitHub 获取 / 本地上传 / 取消`；弹窗首句「当前管理器 v3.3.1（32680）与已上传的 LKM 不一致（上传时管理器 v3.3.2 / 32767）」（当时版本在管理器 ≠ 3.3.2 时无内置兜底按钮；该入口后续已移除）；旧上传模板（`uploaded.ko/json`，3.3.2）被删除（`ksu_template/` 清空）。 |
 | 从 GitHub 获取 3.3.1 LKM | ✅ 进度条/自动关窗；日志：`[ksu] 下载 lkm-aarch64-android16-6.12_kernelsu.ko（395KB · digest sha256 7e25d68419d0...) ← https://github.com/tiann/KernelSU/releases/download/v3.3.1/…`、`[ksu] syms 表：模板 UND=225 · 保留额外 1 · 共 226 行（含 _printk）`、`[ksu] ✓ LKM v3.3.1 / 32680 就绪（GitHub 在线下载 · … · 395KB）`、`[ksu] ✓ 已获取并缓存 LKM v3.3.1 / 32680`。缓存 `ksu_template/lkm_lkm-aarch64-android16-6.12_kernelsu.ko_v3.3.1_c32680.ko`（404928 B，sha256 `7e25d684…` = 官方 v3.3.1 LKM）；胶囊 `LKM v3.3.1 / 32680 就绪`、`管理器 v3.3.1(32680)`。 |
 | 版本闸/缓存按版本区分 | ✅ 旧 3.3.2 上传模板被清；新缓存文件名带 `v3.3.1_c32680`；校验用管理器 versionCode 32680（LKM 内嵌 welcome version 32680；模板 UND 225 与 3.3.2 的 242 不同，syms 226 行 vs 245 行）。 |
 | 跑 98260（KSU 已加载） | 点「开始越狱」→ `[verify] su 已可用：设备已越狱，本次不执行任何步骤`（alreadyRooted 短路，不跑链/不重载模块）；内核仍是先前 3.3.2 模块（`/data/adb/ksud debug info` → version 32767 / uapi 7）；`su -c id` = `uid=0(root) … context=u:r:ksu:s0`。**3.3.1 内核侧（version 32680 / uapi 5）未在真机验证**：需干净 boot 下用 3.3.1 模板重跑 98260（要重启 + 解锁 BFU，本轮未做）。 |
@@ -270,12 +266,12 @@
   属 64560 已知概率面）；候选自加载路径 `assets/pc` 仍只带 `allow_shell=1`（见旧 §6）。
 - **98260 syms** 依赖离线表 `assets/kallsyms_6.12.58.bin.gz`（6.12.58 镜像）：如果未来模板的 UND 出现离线表
   没有的符号，98260 会预检拦截（需重建离线表或从设备 `/proc/kallsyms` 补）；64560 主路径不受影响（只告警）。
-- **内置兜底只覆盖 v3.3.2**（3.3.2/32767）：其他管理器版本没缓存又没网时必须本地上传 `.ko`。
+- **不内置 LKM / ksud / libadbroot / syms 表**：没缓存又没网时必须本地上传 `.ko`（没有内置兜底模板）；98260 的 ksud 必须能从本机管理器 APK 提取（否则 env 报错）；仓库 / APK 里不再有 `assets/ksu_template.ko*`、`assets/98260/{syms_61258.txt,ksud_kernelsu.manager.gz,libadbroot.so.gz}`。
 - 本地上传文件上限 8MB（APK 侧 `MainActivity.kt` 同值）；SAF 文件选择器在没有 DocumentsUI 的极简 ROM 上
   可能不可用（此时用「从 GitHub 获取」或清除缓存重试）。
 - `third_party/kernelsu/tools/ksupatch.c` 仍是旧文本（`assets/ksupatch` 是新构建）；待后续统一。
 - PR #25（共享温度闸 + 64560 `_run*` 重命名）已并入 main 且本分支已合并（见合并提交）；item 52 的 App 修复
   也在改 `lib/chain.dart`，后续合并注意 base 冲突。
-- 以后升级 KernelSU：无需改 `lib/version.dart` 的版本常量（只有内置兜底常量在换兜底模板时改）；
-  若 UAPI/特性有变化，按需更新 `docs/07` 与 `third_party/kernelsu/` 的 NOTICE/SHA256SUMS/源码，
+- 以后升级 KernelSU：无需改 `lib/version.dart`（已无 KernelSU 版本常量）；
+  若 UAPI/特性有变化，按需更新 `docs/07` 与 `third_party/kernelsu/` 的 NOTICE/源码，
   并用离线表跑 `ksupatch` / host `rk98260_kopatch` 确认 missing=0。

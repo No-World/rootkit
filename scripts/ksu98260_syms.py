@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""ksu98260_syms.py — 为 98260 路线生成 rk98260_kopatch 用的 syms 表。
+"""ksu98260_syms.py — 为 98260 路线生成 rk98260_kopatch 用的 syms 表（主机侧工具 / 与 App 内 Dart 实现等价）。
 
 用法:
-    python3 scripts/ksu98260_syms.py <ksu_template.ko> <kallsyms_61258.bin.gz> \
-        [--keep <old_syms.txt>] > assets/98260/syms_61258.txt
+    python3 scripts/ksu98260_syms.py <lkm_template.ko> <kallsyms_61258.bin.gz> \
+        [--keep <old_syms.txt>] > syms_61258.txt
+
+注：App 运行期用 `lib/ksu_syms.dart` 按模板 UND + 离线表现算 syms 表（不再把表内置在仓库）；
+本脚本保留作交叉验证/主机工具。模板 .ko 由 App 按本机管理器版本获取或用户导入，不随仓库分发。
 
 原理：
   · 从模板 .ko 的 .symtab 里取所有具名 UND 符号（跳过 __kcfi_typeid_*，kopatch 也会保留它们）；

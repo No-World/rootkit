@@ -30,7 +30,7 @@ Thumbs.db
 # 构建产物校验/签名辅助
 *.apk.md5
 
-# ★ 本仓库按项目所有者要求【公开且保留原生载荷】（x645/pc/ml2/ksupatch/koquery/ksu_template/module.ko/kallsyms）
+# ★ 本仓库按项目所有者要求【公开且保留原生载荷】（x645/pc/ml2/ksupatch/koquery/module.ko/kallsyms；LKM 模板不内置）
 # 但签名私钥与口令**永不入库**
 *.jks
 *.jks.bak
