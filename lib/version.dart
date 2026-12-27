@@ -2,7 +2,7 @@
 ///
 /// 同时被三处使用：标题栏显示、日志 `[diag:*] ver=` 行、与 pubspec.yaml 的 version 保持一致。
 /// 改版本时这里和 pubspec.yaml 必须同步（CHANGELOG 也一起改）。
-const String kAppVersion = '1.1.0';
+const String kAppVersion = '1.1.1';
 
 /// KernelSU LKM 模板：**不内置**（仓库 / APK 不再带任何 LKM 模板，也不带 3.3.2 的 ksud/libadbroot 兜底）。
 ///
