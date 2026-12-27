@@ -22,12 +22,15 @@
     文档：`docs/06-cve-2026-98260-route.md` §2 / §3 / §4.1.1 / §6 同步。
   - **真机验证（2026-12-27，MLY-AN00 / 6.12.58，干净 boot；PR #27 + PR #24 合并的 debug 包）**：
     回归型 ×3（attempt 1 直接命中、无 pending）全部通过 —— `live reader 已读到结论（44s/44s/42s）⇒ 认定完成`、
-    `ksu_load.log` 全绿、`su -c id` 正常、`boot_id` 不变、无 panic；复现型 ×1（先 miss 登记 pending 僵尸，
-    见 `docs/06` §4.1.2）通过 —— attempt 1 `判据未覆盖（ah=0）⇒ 不收尸` 登记 `pending 僵尸 pid=20868`，
-    attempt 2 命中后 `[hold] ★★ 未收尸僵尸 1 个 [20868] ⇒ 常驻 park`（`[hold] 存活中（305s）` 仍在、
-    无 `TEND`/`.done`）、App `live reader 已读到结论（112s）`（此时 `ShizukuShell.run` 的 `sh -c` 仍存活）、
-    `[clean] ⚠ 日志里有 pending 僵尸 ⇒ 拒绝 pkill rk98260`、僵尸 `Z PPid=20767` 未被 reparent、
-    `boot_id` 不变（无 panic）；证据见 `docs/06` §4.1.2。
+    `ksu_load.log` 全绿、`su -c id` 正常、`boot_id` 不变、无 panic；复现型 ×2（先 miss 登记 pending 僵尸，
+    见 `docs/06` §4.1.2）通过 —— attempt 1 `判据未覆盖（ah=0）⇒ 不收尸` 登记 `pending 僵尸`，
+    attempt 2 命中后 `[hold] ★★ 未收尸僵尸 1 个 [...] ⇒ 常驻 park`（无 `TEND`/`.done`）、
+    App `live reader 已读到结论（112s/116s）`（此时 `ShizukuShell.run` 的 `sh -c` 仍存活）、
+    `[clean] ⚠ 日志里有 pending 僵尸 ⇒ 拒绝 pkill rk98260`、僵尸 `Z PPid=rk98260` 未被 reparent。
+    ⚠ 注意：park 期间执行 `adb usb`（adbd 重启/transport 切换）会触发同型 panic（第 5 轮 15.6 分钟后）：
+    faultdetect `page_request` / `rb_erase+0x230` / `timerqueue_del+0x48`；第 6 轮同方案且**park 后不做 `adb usb`**、
+    静置 20 分钟无 panic（park 存活 1145s+、`boot_id` 不变）⇒ 属外部 kill 触发面，不是 park 缺陷；
+    证据见 `docs/06` §4.1.2。
 - **★ KernelSU LKM 模板改为「跟本机管理器版本走」**（PR #24；替换原来「写死 v3.3.2 + 严格匹配 3.3.2/32767」）：
   - **读管理器版本**：`_queryKsuInfoShell` 一次读 `dumpsys package me.weishu.kernelsu` 的 versionName
     （`normalizeKsuVersionName` 去 Honor 的 `v` 前缀）+ versionCode（`parseKsuVersionCode`）、`pm path`、
