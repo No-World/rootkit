@@ -1,6 +1,6 @@
-# 从源码构建 KernelSU v3.3.1 LKM
+# 从源码构建 KernelSU v3.3.2 LKM
 
-`source/kernel/` 是 KernelSU v3.3.1 的完整 LKM 源码。官方 Release 资产由上游 CI
+`source/kernel/` 是 KernelSU v3.3.2 的完整 LKM 源码。官方 Release 资产由上游 CI
 （DDK）构建；下面是等价的本地方案。
 
 ## 依赖
@@ -32,8 +32,10 @@ modinfo kernelsu.ko | grep -E 'vermagic|name|license'
 sha256sum ../../assets/ksu_template.ko
 ```
 
-官方 v3.3.1 资产的 SHA256 为
-`7e25d68419d08535d35e3630d9f0ff1a08e97a7026d36e878991eecb13554d9f`。
+官方 v3.3.2 资产的 SHA256 为
+`88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85`（472256 B，
+strings 含 `welcome to KernelSU version 32767`，`KERNEL_SU_UAPI_VERSION=7`，
+具名 UND 符号 242 个）。
 本地重建因工具链/内核树差异，哈希可能不同，属正常。
 
 ## 运行期适配
@@ -41,7 +43,16 @@ sha256sum ../../assets/ksu_template.ko
 ```bash
 # 目标设备上（需能读 kallsyms，或使用离线符号表）
 ./ksupatch ksu_template.ko ksu_run.ko
-./ml2 ksu_run.ko allow_shell=1
+# finit_module 的 uargs：带空格时必须整体作为一个参数（加引号）；
+# ml2 也支持多个 argv 自动用空格拼成 uargs。
+./ml2 ksu_run.ko "allow_shell=1 force_feature=shell_su_adb_only:0"
 ```
+
+`force_feature=shell_su_adb_only:0` 是 KernelSU v3.3.1+ 的模块参数
+（格式 `name:value`，多条用 `,` 分隔）：`shell_su_adb_only`（默认关、管理器里可开）
+开启后 uid 2000 的 `su` 还要能追溯到 adbd / ksu 域的祖先；Shizuku 这类脱离 adbd
+的守护进程会被拒，所以加载时强制关掉。
+**不要**加 `force_feature=adb_root:1`：那是 `adb root` 开关，与 su 验证无关，
+还会把管理器里的开关锁成 forced。
 
 `ksupatch` / `ml2` 的源码在 `tools/`，按 MIT 授权；它们不属于 KernelSU。

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rootkit/chain98260_env.dart';
+import 'package:rootkit/version.dart' show kKsuForceFeatures;
 
 /// CVE-2026-98260 路线（ONE_SHOT）的设备侧 env / 命令 / 资产清单测试（纯字符串逻辑，离线）。
 ///
@@ -196,10 +197,37 @@ void main() {
       expect(k98260Assets.where((a) => a.uniqueModuleName).length, 1);
     });
 
-    test('ksu-template.ko 复用 64560 的 assets/ksu_template.ko.gz（不重复打包）', () {
+    test('内容来源：KSU 件动态/管理器 APK 提取；其余内置', () {
+      Map<String, C98260Asset> byPath = {
+        for (final a in k98260Assets) a.path: a
+      };
+      // 模板/syms 是运行期生成（下载/缓存/上传 + 离线表生成 syms）
+      expect(byPath['/data/local/tmp/rk/ksu-template.ko']!.source,
+          C98260AssetSource.template);
+      expect(byPath['/data/local/tmp/rk/syms_61258.txt']!.source,
+          C98260AssetSource.syms);
+      // ksud/libadbroot 从本机管理器 APK 现提取（内置 gz 仅 v3.3.2 兜底）
+      expect(byPath['/data/local/tmp/rk/ksud_kernelsu.manager']!.source,
+          C98260AssetSource.managerApk);
+      expect(byPath['/data/local/tmp/rk/libadbroot.so']!.source,
+          C98260AssetSource.managerApk);
+      // 其余内置资产
+      for (final p in [
+        '/data/local/tmp/rk/rk98260',
+        '/data/local/tmp/rk/rk98260_run.sh',
+        '/data/local/tmp/rk/rk98260_kopatch',
+        '/data/local/tmp/rk/tiny',
+        '/data/local/tmp/rk/module.ko',
+      ]) {
+        expect(byPath[p]!.source, C98260AssetSource.bundled, reason: p);
+      }
+    });
+
+    test('ksu-template.ko 的 asset 字段指向 64560 的内置兜底 assets/ksu_template.ko.gz（v3.3.2 种子）', () {
       final a = k98260Assets
           .firstWhere((a) => a.path.endsWith('/ksu-template.ko'));
       expect(a.asset, 'assets/ksu_template.ko.gz');
+      expect(a.source, C98260AssetSource.template);
     });
   });
 
@@ -224,6 +252,17 @@ void main() {
           chain98260Env(tag: tag, p: const Chain98260Params(suEnabled: false)));
       expect(kv[k98260EnvSuEnable], '0');
       expect(kv.containsKey(k98260EnvKsuEnable), isFalse);
+    });
+
+    test('KSU_FORCE_FEATURES 固定下发 shell_su_adb_only:0（与 64560 路线同源）', () {
+      final kv = kvOf(chain98260Env(tag: tag));
+      expect(k98260EnvKsuForceFeatures, 'KSU_FORCE_FEATURES');
+      expect(kKsuForceFeatures, 'shell_su_adb_only:0');
+      expect(kv[k98260EnvKsuForceFeatures], kKsuForceFeatures);
+      expect(
+          chain98260LaunchCmd(tag: tag)
+              .contains('KSU_FORCE_FEATURES=shell_su_adb_only:0'),
+          isTrue);
     });
 
     test('启动命令也带上（只在开关非默认时）', () {

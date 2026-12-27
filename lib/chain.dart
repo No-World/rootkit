@@ -7,7 +7,11 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:crypto/crypto.dart' show md5;
 
+import 'ksu_lkm.dart';
+import 'ksu_syms.dart';
+import 'ksu_version_gate.dart';
 import 'version.dart';
 
 import 'calib.dart';
@@ -200,7 +204,37 @@ class RootChain extends ChangeNotifier {
   bool ksuAppInstalled = false;                // APK 装了没（me.weishu.kernelsu）
   bool ksuDirReady = false;                    // /data/adb/ksu 是否已初始化（模块加载后才可能出现）
   String suPath = '';                          // su 实际所在路径（空 = 都没有）
-  String ksuAppVersion = '';                   // KernelSU 管理器版本（versionName）
+  String ksuAppVersion = '';                   // KernelSU 管理器版本（versionName，规范化后 x.y.z）
+  int? ksuAppVersionCode;                      // KernelSU 管理器 versionCode（读不到为 null）
+  String ksuApkPath = '';                      // 本机管理器 APK 路径（pm path；提取 libksud/libadbroot 用）
+  String ksuKernelRelease = '';                // uname -r（推导 LKM 资产名）
+  String ksuArch = '';                         // uname -m
+  String ksuAndroidRelease = '';               // ro.build.version.release
+
+  // ---- KernelSU LKM 模板（跟本机管理器版本走；启动即准备，就绪后才允许点开始）----
+  // 见 prepareKsuTemplate / _resolveKsuTemplateForManager（lib/ksu_lkm.dart / lib/ksu_syms.dart）
+  KsuTemplateState ksuTemplateState = KsuTemplateState.idle;
+  String ksuTemplateStatus = '尚未检查 KernelSU 模板';
+  String? ksuTemplateError;
+  Uint8List? ksuTemplateBytes;
+  String ksuTemplateSourceLabel = '';
+  String ksuTemplateVersionLabel = '';
+  String ksuTemplateAssetName = '';
+  String ksuTemplateSha256 = '';
+  int ksuTemplateVersionCode = 0;
+  bool ksuTemplateIsUploaded = false;
+  String ksuTemplateUploadName = '';
+  String ksuSymsText = '';
+  int ksuUndCount = 0;
+  int ksuUndMissing = 0;
+  bool ksuSymsOk = false;
+  String ksuSymsProblem = '';
+
+  /// 下载进度（0..1；null = 不确定，用于进度条）；仅 [KsuTemplateState.downloading] 时有意义
+  double? ksuTemplateProgress;
+  Future<void>? _ksuTemplateFuture;
+  bool _ksuDownloading = false;
+  Map<String, int>? _ksymsTableCache;
   String lastResetType = '';                   // sys.resettype：上次关机/重启类型（abnormal:AP_S_PANIC 等）
   String devState = '';                        // 一句话设备现状（用于界面）
 
@@ -240,6 +274,98 @@ class RootChain extends ChangeNotifier {
   }
 
   bool get canStart => !running && startCooldownLeft == 0;
+
+  /// 模板是否就绪：缓存/上传的 LKM 已通过「管理器 versionCode ↔ LKM 内嵌 version」校验，
+  /// 且 syms 表可用（98260 需要）
+  bool get ksuTemplateReady =>
+      ksuTemplateState == KsuTemplateState.ready &&
+      ksuTemplateBytes != null &&
+      (route != ChainRoute.c98260 || ksuSymsOk);
+
+  /// 是否需要弹窗让用户选「从 GitHub 获取 / 本地上传 / 取消」
+  /// （启动时检查到就弹；取消后再点「开始越狱」也会弹）
+  bool get ksuTemplateNeedsPrompt =>
+      ksuTemplateState == KsuTemplateState.missing ||
+      (ksuTemplateState == KsuTemplateState.error &&
+          ksuAppInstalled &&
+          ksuAppVersionCode != null) ||
+      (ksuTemplateState == KsuTemplateState.ready &&
+          route == ChainRoute.c98260 &&
+          !ksuSymsOk);
+
+  /// 内置兜底模板（v3.3.2）是否与当前管理器版本一致（断网时可作为额外选项，不自动选）
+  bool get ksuBundledTemplateSelectable =>
+      ksuAppInstalled &&
+      ksuAppVersion == kKsuBundledTemplateVersion &&
+      ksuAppVersionCode == kKsuBundledTemplateVersionCode;
+
+  /// 模板未就绪的原因（界面直接显示；就绪返回空串）
+  String get ksuTemplateNotReadyReason {
+    if (ksuTemplateState == KsuTemplateState.error) {
+      return ksuTemplateError ?? ksuTemplateStatus;
+    }
+    if (ksuTemplateState == KsuTemplateState.missing) {
+      return ksuTemplateError ?? ksuTemplateStatus;
+    }
+    if (ksuTemplateState == KsuTemplateState.ready) {
+      if (route == ChainRoute.c98260 && !ksuSymsOk) {
+        return 'LKM syms 表不可用（98260 路线需要）：'
+            '${ksuSymsProblem.isEmpty ? '未知原因' : ksuSymsProblem}';
+      }
+      return '';
+    }
+    return ksuTemplateStatus;
+  }
+
+  /// 状态条小胶囊文案（如「LKM v3.3.2 / 32767 就绪」「LKM 缓存缺失」「LKM 下载中…」）
+  String get ksuTemplateChipText {
+    switch (ksuTemplateState) {
+      case KsuTemplateState.idle:
+        return 'LKM 未检查';
+      case KsuTemplateState.checking:
+        return 'LKM 检查中…';
+      case KsuTemplateState.missing:
+        return 'LKM 需获取';
+      case KsuTemplateState.downloading:
+        return 'LKM 下载中…';
+      case KsuTemplateState.error:
+        return 'LKM 未就绪';
+      case KsuTemplateState.ready:
+        if (ksuTemplateVersionLabel.isEmpty) return 'LKM 就绪';
+        return (route == ChainRoute.c98260 && !ksuSymsOk)
+            ? 'LKM syms 未就绪'
+            : 'LKM $ksuTemplateVersionLabel 就绪';
+    }
+  }
+
+  /// 设置页里的模板详情（多行）
+  String get ksuTemplateDetailText {
+    final sb = StringBuffer();
+    sb.write(ksuTemplateStatus);
+    if (ksuTemplateBytes != null) {
+      sb.write('\n来源：${ksuTemplateSourceLabel.isEmpty ? '未知' : ksuTemplateSourceLabel}');
+      if (ksuTemplateUploadName.isNotEmpty) sb.write('（$ksuTemplateUploadName）');
+      if (ksuTemplateAssetName.isNotEmpty) sb.write('\n资产：$ksuTemplateAssetName');
+      if (ksuTemplateSha256.isNotEmpty) {
+        sb.write(' · sha256 ${ksuShortHash(ksuTemplateSha256)}');
+      }
+      final rows = ksuSymsText
+          .split('\n')
+          .where((l) => l.trim().isNotEmpty)
+          .length;
+      sb.write('\n符号表：UND 覆盖 ${ksuUndCount - ksuUndMissing}/$ksuUndCount · '
+          '${ksuSymsOk ? '可用（$rows 行）' : '不可用：$ksuSymsProblem'}');
+    }
+    final err = ksuTemplateError;
+    if ((ksuTemplateState == KsuTemplateState.error ||
+            ksuTemplateState == KsuTemplateState.missing) &&
+        err != null &&
+        err.isNotEmpty &&
+        !ksuTemplateStatus.contains(err)) {
+      sb.write('\n$err');
+    }
+    return sb.toString();
+  }
 
   /// 本轮是否检测到过重启（panic）
   bool _rebootSeenInRun = false;
@@ -685,40 +811,33 @@ class RootChain extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 环境预检（② 一开始就跑）
+  /// 环境预检（两条链开跑前的第一道门）
   ///
-  /// 判据与后果：
-  /// - **没装 KernelSU 管理器** ⇒ 直接拦：`su` 由管理器释放到 `/data/adb/ksu/bin`，
-  ///   模块加载成功也不会有 su，跑到 ⑧ 必失败（浪费 3–6 分钟）。
-  /// - 管理器版本与模板不同 ⇒ 只警告（多数 3.3.x 兼容），但要在日志里看得见。
+  /// 判据与后果（**严格阻塞**）：
+  /// - **没装 KernelSU 管理器** ⇒ 直接拦：读不到管理器版本就无法按版本校验 LKM；`su` 也由它释放。
+  /// - **管理器 versionName / versionCode 读不到**（dumpsys 无输出 / 解析失败）⇒ 直接拦（「无法校验」）。
+  /// - **LKM 模板跟本机管理器版本走**：预检按当前管理器版本做一次**本地**一致性确认
+  ///   （`_resolveLocalKsuTemplate`：上传模板 → 同版本缓存；不联网）；模板缺失/与管理器不一致 ⇒
+  ///   直接拦，提示在弹窗/选项页里「从 GitHub 获取」或「本地上传 LKM」后再开始
+  ///   （启动时已检查过；这里再确认一次，防止中途换管理器版本/删了文件）。
+  ///   98260 路线还要求 syms 表生成成功（模板 UND 全部能从离线符号表解析 + 含 `_printk`）。
   /// - `/data/adb/ksu` 不存在 ⇒ 只提示：它要等模块加载后、管理器被打开一次才会被创建。
   /// - **温度闸**（`_cooldownGate()`，用户档位 `optTempGate`）⇒ 两条路线共用的**统一预检**：
   ///   在预检末尾调一次（不受 [requireManager] 影响）；等满仍过热 ⇒ `_stop` + `lastError`，
   ///   预检不通过、两条路线都不会开始跑链；链内各阶段不再调用（98260 运行期间要求零 adb/spawn，§176）。
-  /// [requireManager] 64560 路线必须装管理器（su 由它释放）；
-  /// 98260 路线（ksud 子命令自己装 su，§177）只警告、不拦。
+  /// [requireManager] 保留（PR #25 兼容）；新方向下 98260 的 ksud/libadbroot 也从管理器 APK 提取、
+  /// 模板/版本闸也按管理器版本走，因此两条路线都需要管理器。
   Future<void> _preflight({bool requireManager = true}) async {
-    final r = await ShizukuShell.run(
-        'echo APP=\$(pm list packages 2>/dev/null | grep -c me.weishu.kernelsu)'
-        '; echo VER=\$(dumpsys package me.weishu.kernelsu 2>/dev/null | sed -n "s/.*versionName=//p" | head -1)'
-        '; echo DIR=\$(ls -d /data/adb/ksu 2>/dev/null | head -1)'
-        '; echo SU=\$(command -v su 2>/dev/null)'
-        '; echo SUM=\$(ls /data/adb/ksu/bin/su 2>/dev/null)');
-    final out = r.out;
-    ksuAppInstalled =
-        (RegExp(r'^APP=(\d+)', multiLine: true).firstMatch(out)?.group(1) ??
-                '0') !=
-            '0';
-    ksuAppVersion = _normVer(
-        RegExp(r'^VER=(\S+)', multiLine: true).firstMatch(out)?.group(1) ?? '');
-    ksuDirReady = RegExp(r'^DIR=/', multiLine: true).hasMatch(out);
-    suPath = RegExp(r'^SU=(\S+)', multiLine: true).firstMatch(out)?.group(1) ??
-        RegExp(r'^SUM=(\S+)', multiLine: true).firstMatch(out)?.group(1) ??
-        '';
+    final info = await _queryKsuInfoShell();
+    _applyKsuInfo(info);
+    final rawVer = info.rawVersionName;
+    final rawVcode = info.rawVersionCode;
 
-    final verTxt = ksuAppVersion.isEmpty ? '' : ' v$ksuAppVersion';
+    final verTxt = ksuAppVersion.isEmpty
+        ? ''
+        : ' v$ksuAppVersion${ksuAppVersionCode == null ? '' : '（$ksuAppVersionCode）'}';
     _log('[pre] KernelSU 管理器：'
-        '${ksuAppInstalled ? "已安装$verTxt（本模板对应 v$kKsuManagerVersion）" : "未安装（必需）"}');
+        '${ksuAppInstalled ? "已安装$verTxt（模板将按该版本校验/获取）" : "未安装（必需）"}');
     _log('[pre] /data/adb/ksu：${ksuDirReady ? "已初始化" : "未初始化（正常：加载模块后本 App 会自己跑 libksud.so install 创建）"}');
     if (suPath.isEmpty) {
       // 有些实现里 su 已在 PATH 上（/system/bin/su 由 sucompat 提供），但 /data/adb/ksu/bin 没有
@@ -757,30 +876,49 @@ class RootChain extends ChangeNotifier {
     }
 
     if (!ksuAppInstalled) {
-      if (requireManager) {
-        _stage(StageId.env, StageStatus.failed, detail: '未安装 KernelSU 管理器');
-        lastError = '未安装 KernelSU 管理器（me.weishu.kernelsu）v$kKsuManagerVersion。'
-            'su 由管理器释放，不装它整条链到 ⑧ 必失败：先装 KernelSU v$kKsuManagerVersion '
-            '并打开一次，再回到本页点开始。';
-        _log('[pre] ✗ 缺少 KernelSU 管理器 ⇒ 停止（否则 ⑧ 一定没有 su）');
-        _advice();
-        _stop = true;
-        return;
-      }
-      _log('[pre] ⚠ 未安装 KernelSU 管理器（me.weishu.kernelsu）v$kKsuManagerVersion：'
-          '98260 链仍可跑（su 由 ksud 装到 /system/bin/su），'
-          '但越狱后要用面板管理权限请装它并打开一次');
-      suggestions
-          .add('未安装 KernelSU 管理器：98260 链能拿到 su，但管理器面板需要它（v$kKsuManagerVersion）');
+      _stage(StageId.env, StageStatus.failed, detail: '未安装 KernelSU 管理器');
+      lastError = '未安装 KernelSU 管理器（me.weishu.kernelsu）：读不到管理器版本就无法按版本校验/获取 '
+          'KernelSU LKM 模板。su 也由管理器释放，不装它整条链到 ⑧ 必失败：'
+          '先装 KernelSU 管理器并打开一次，再回到本页点开始。';
+      _log('[pre] ✗ 缺少 KernelSU 管理器 ⇒ 停止（无法读取版本；模板跟管理器版本走）');
+      _setKsuTemplateState(KsuTemplateState.error, '未安装 KernelSU 管理器',
+          error: '未安装 KernelSU 管理器（me.weishu.kernelsu）：模板跟管理器版本走，请先安装并打开一次');
+      _advice();
+      _stop = true;
+      return;
     }
-    if (ksuAppVersion.isNotEmpty && ksuAppVersion != kKsuManagerVersion) {
-      _log('[pre] ⚠ 管理器 v$ksuAppVersion ≠ 模板 v$kKsuManagerVersion：'
-          '若 ⑦⑧ 异常，先换回 v$kKsuManagerVersion');
+    final vc =
+        checkKsuManagerVersion(versionNameRaw: rawVer, versionCodeRaw: rawVcode);
+    if (!vc.ok || vc.versionCode == null) {
+      _stage(StageId.env, StageStatus.failed, detail: '无法校验 KernelSU 管理器版本');
+      lastError = vc.detail;
+      _log('[pre] ✗ ${vc.detail}');
+      _setKsuTemplateState(KsuTemplateState.error, '无法校验 KernelSU 管理器版本',
+          error: vc.detail);
+      _advice();
+      _stop = true;
+      return;
     }
+    _log('[pre] ✓ KernelSU 管理器：${vc.detail}');
     if (!ksuDirReady) {
       _log('[pre] 提示：su 是管理器在**检测到内核后**释放到 /data/adb/ksu/bin 的；'
           '加载完模块本 App 会自动拉起一次 KernelSU（不需要点它的"安装"——那是解锁后改 boot.img 的流程）');
     }
+
+    // ---- LKM 模板：开跑前再确认一次（只用本机已缓存/上传的，不自动下载；不一致 ⇒ 拦）----
+    _stage(StageId.env, StageStatus.running, detail: '确认 KernelSU LKM 模板…');
+    await _resolveLocalKsuTemplate(
+        versionName: vc.versionName, versionCode: vc.versionCode!);
+    if (!ksuTemplateReady) {
+      _stage(StageId.env, StageStatus.failed, detail: 'KernelSU LKM 模板未就绪');
+      lastError = 'KernelSU LKM 模板未就绪：${ksuTemplateNotReadyReason}'
+          '（在弹窗/选项里点「从 GitHub 获取」或「本地上传 LKM」后再开始）';
+      _log('[pre] ✗ $lastError');
+      _advice();
+      _stop = true;
+      return;
+    }
+    _log('[pre] ✓ ${ksuTemplateStatus}');
 
     // ★ 统一温度闸（两条路线共用，与 requireManager 无关）：预检的最后一道门，
     //   通过后才开始跑链（64560 的 8 阶段 / 98260 的 ONE_SHOT 链都不再各自调）。
@@ -794,6 +932,551 @@ class RootChain extends ChangeNotifier {
       }
       return;
     }
+  }
+
+  // ---------------------------------------------------------------- KernelSU LKM 模板（跟管理器版本走）
+
+  /// 把 shell 读到的管理器/内核现场写进字段
+  void _applyKsuInfo(_KsuInfo info) {
+    ksuAppInstalled = info.installed;
+    ksuAppVersion = normalizeKsuVersionName(info.rawVersionName);
+    ksuAppVersionCode = parseKsuVersionCode(info.rawVersionCode);
+    ksuDirReady = info.ksuDirReady;
+    suPath = info.suPath;
+    ksuApkPath = info.apkPath;
+    ksuKernelRelease = info.kernelRelease;
+    if (info.arch.isNotEmpty) ksuArch = info.arch;
+    ksuAndroidRelease = info.androidRelease;
+  }
+
+  /// 一次 shell 读全：管理器装没装 / versionName / versionCode / /data/adb/ksu / su /
+  /// 管理器 APK 路径 / uname -r / uname -m / ro.build.version.release
+  Future<_KsuInfo> _queryKsuInfoShell() async {
+    final r = await ShizukuShell.run(
+        'echo APP=\$(pm list packages 2>/dev/null | grep -c me.weishu.kernelsu)'
+        '; D=\$(dumpsys package me.weishu.kernelsu 2>/dev/null)'
+        '; echo VER=\$(echo "\$D" | sed -n "s/.*versionName=//p" | head -1)'
+        '; echo VCODE=\$(echo "\$D" | sed -n "s/.*versionCode=//p" | head -1)'
+        '; echo DIR=\$(ls -d /data/adb/ksu 2>/dev/null | head -1)'
+        '; echo SU=\$(command -v su 2>/dev/null)'
+        '; echo SUM=\$(ls /data/adb/ksu/bin/su 2>/dev/null)'
+        '; echo APK=\$(pm path me.weishu.kernelsu 2>/dev/null | head -1 | sed "s/^package://")'
+        '; echo KREL=\$(uname -r 2>/dev/null)'
+        '; echo ARCH=\$(uname -m 2>/dev/null)'
+        '; echo ANDR=\$(getprop ro.build.version.release 2>/dev/null)');
+    final out = r.out;
+    String g(String k) =>
+        RegExp('^$k=(.*)\$', multiLine: true).firstMatch(out)?.group(1)?.trim() ??
+        '';
+    var su = RegExp(r'^SU=(\S+)', multiLine: true).firstMatch(out)?.group(1) ?? '';
+    if (su.isEmpty) {
+      su = RegExp(r'^SUM=(\S+)', multiLine: true).firstMatch(out)?.group(1) ?? '';
+    }
+    return _KsuInfo(
+      rawOut: out,
+      installed: (RegExp(r'^APP=(\d+)', multiLine: true).firstMatch(out)?.group(1) ??
+              '0') !=
+          '0',
+      rawVersionName: g('VER'),
+      rawVersionCode: g('VCODE'),
+      ksuDirReady: RegExp(r'^DIR=/', multiLine: true).hasMatch(out),
+      suPath: su,
+      apkPath: g('APK'),
+      kernelRelease: g('KREL'),
+      arch: g('ARCH'),
+      androidRelease: g('ANDR'),
+    );
+  }
+
+  void _setKsuTemplateState(KsuTemplateState st, String status, {String? error}) {
+    ksuTemplateState = st;
+    ksuTemplateStatus = status;
+    ksuTemplateError = error;
+    ksuTemplateProgress = null;
+    // 模板状态变了：刷新建议卡（否则刚就绪/刚失败后建议还是旧的）
+    if (!running) _advice();
+    notifyListeners();
+  }
+
+  void _setKsuTemplateProgress(String status, double? progress) {
+    ksuTemplateState = KsuTemplateState.downloading;
+    ksuTemplateStatus = status;
+    ksuTemplateError = null;
+    ksuTemplateProgress = progress;
+    notifyListeners();
+  }
+
+  void _failKsuTemplate(String msg) {
+    _setKsuTemplateState(KsuTemplateState.error, 'LKM 模板未就绪', error: msg);
+  }
+
+  /// 检查本机管理器版本并确认**本地**（上传/同版本缓存）有没有可用的 LKM 模板。
+  ///
+  /// **不联网**（owner：不自动下载）：缺失/不一致 ⇒ `ksuTemplateState == missing`，
+  /// 由界面弹窗让用户选「从 GitHub 获取 / 本地上传 / 取消」。
+  /// 启动时 / Shizuku 授权后 / 选项里重试走这里；预检里直接调 [_resolveLocalKsuTemplate]。
+  Future<void> checkKsuTemplate({String trigger = ''}) {
+    final cur = _ksuTemplateFuture;
+    if (cur != null) return cur;
+    final f = _checkKsuTemplateInner(trigger);
+    _ksuTemplateFuture = f;
+    return f.whenComplete(() {
+      if (identical(_ksuTemplateFuture, f)) _ksuTemplateFuture = null;
+    });
+  }
+
+  Future<void> _checkKsuTemplateInner(String trigger) async {
+    // 跑链期间不做额外探测（§176：98260 运行期零 adb/spawn）
+    if (busy) return;
+    final tag = trigger.isEmpty ? '' : '（$trigger）';
+    _setKsuTemplateState(KsuTemplateState.checking, '正在检查 KernelSU LKM 模板$tag…');
+    final okPerm = await ShizukuShell.checkPermission();
+    if (!okPerm) {
+      _setKsuTemplateState(KsuTemplateState.idle, '等待 Shizuku 授权后检查 KernelSU LKM 模板');
+      return;
+    }
+    final info = await _queryKsuInfoShell();
+    _applyKsuInfo(info);
+    if (!info.installed) {
+      _setKsuTemplateState(KsuTemplateState.error, '未安装 KernelSU 管理器',
+          error: '未安装 KernelSU 管理器（me.weishu.kernelsu）：模板跟管理器版本走，请先安装并打开一次');
+      return;
+    }
+    final vc = checkKsuManagerVersion(
+        versionNameRaw: info.rawVersionName, versionCodeRaw: info.rawVersionCode);
+    if (!vc.ok || vc.versionCode == null) {
+      _setKsuTemplateState(KsuTemplateState.error, '无法校验 KernelSU 管理器版本',
+          error: vc.detail);
+      return;
+    }
+    _log('[ksu] 检查本地 LKM 模板$tag：管理器 ${vc.label}');
+    await _resolveLocalKsuTemplate(
+        versionName: vc.versionName, versionCode: vc.versionCode!);
+  }
+
+  /// 本地解析模板（上传 → 同版本缓存；**不联网**）。找到且校验通过 ⇒ ready；否则 missing。
+  /// 缓存按版本区分（文件名带 assetName/versionName/versionCode）：管理器升级/降级/重装后
+  /// 旧缓存不命中且被清掉，上传模板的 meta 版本不一致也会作废。
+  Future<void> _resolveLocalKsuTemplate({
+    required String versionName,
+    required int versionCode,
+  }) async {
+    final assetName = ksuLkmAssetName(
+      unameR: ksuKernelRelease,
+      androidRelease: ksuAndroidRelease,
+      arch: ksuArch.isEmpty ? 'aarch64' : ksuArch,
+    );
+    if (assetName != null) ksuTemplateAssetName = assetName;
+    final filesDir = await ShizukuShell.filesDir();
+    final store = KsuTemplateStore(filesDir);
+    var hadStale = false;
+    var staleDesc = '';
+
+    // 1) 本地上传的模板（优先级最高；管理器版本变了 ⇒ 失效并删掉）
+    final up = await store.readUploaded();
+    if (up != null) {
+      final meta = up.meta;
+      final sameVer =
+          meta.versionName == versionName && meta.versionCode == versionCode;
+      final chk = sameVer
+          ? checkKsuLkmMatchesManager(
+              managerVersionCode: versionCode, lkm: up.bytes)
+          : null;
+      if (sameVer && chk != null && chk.ok) {
+        await _applyKsuTemplateBytes(up.bytes,
+            source: KsuTemplateSource.uploaded,
+            versionName: versionName,
+            versionCode: versionCode,
+            uploadName: meta.name);
+        return;
+      }
+      hadStale = true;
+      staleDesc = '当前管理器 v$versionName（$versionCode）与已上传的 LKM 不一致'
+          '（上传时管理器 v${meta.versionName} / ${meta.versionCode}'
+          '${chk == null ? '' : '；${chk.detail}'}）';
+      _log('[ksu] $staleDesc ⇒ 作废已上传的模板');
+      await store.clearUploaded();
+    } else if (filesDir.isNotEmpty) {
+      await store.clearUploaded(); // 只残留一个文件时也清掉
+    }
+
+    // 2) 同版本缓存（旧版本缓存清掉）
+    if (assetName == null) {
+      final msg = '无法从内核信息推导 KernelSU LKM 资产名（uname -r='
+          '${ksuKernelRelease.isEmpty ? '?' : ksuKernelRelease} · arch=${ksuArch.isEmpty ? '?' : ksuArch} '
+          '· android=${ksuAndroidRelease.isEmpty ? '?' : ksuAndroidRelease}）；'
+          'KernelSU Release 的 LKM 资产形如 lkm-aarch64-android16-6.12_kernelsu.ko';
+      _setKsuTemplateState(KsuTemplateState.error, '无法推导 LKM 资产名', error: msg);
+      _log('[ksu] ✗ $msg');
+      return;
+    }
+    final keepName = ksuTemplateCacheFileName(
+        assetName: assetName, versionName: versionName, versionCode: versionCode);
+    final purged = await store.purgeCacheExcept(keepName);
+    if (purged > 0) {
+      hadStale = true;
+      _log('[ksu] 已清理 $purged 个旧版本 LKM 缓存（当前管理器 v$versionName / $versionCode）');
+      if (staleDesc.isEmpty) {
+        staleDesc = '当前管理器 v$versionName（$versionCode）与旧 LKM 缓存不一致，旧缓存已清除';
+      }
+    }
+    if (filesDir.isNotEmpty) {
+      final cached = await store.readCache(
+          assetName: assetName,
+          versionName: versionName,
+          versionCode: versionCode);
+      if (cached != null) {
+        final chk = checkKsuLkmMatchesManager(
+            managerVersionCode: versionCode, lkm: cached);
+        if (chk.ok) {
+          await _applyKsuTemplateBytes(cached,
+              source: KsuTemplateSource.cache,
+              versionName: versionName,
+              versionCode: versionCode);
+          return;
+        }
+        hadStale = true;
+        staleDesc = '缓存的 LKM 校验失败：${chk.detail}';
+        _log('[ksu] $staleDesc ⇒ 删除缓存');
+        await store.clearCache();
+      }
+    }
+
+    // 3) 没有可用模板 ⇒ missing（弹窗让用户选：从 GitHub 获取 / 本地上传 / 取消）
+    ksuTemplateBytes = null;
+    ksuTemplateSourceLabel = '';
+    ksuTemplateVersionLabel = '';
+    ksuTemplateSha256 = '';
+    ksuTemplateVersionCode = 0;
+    ksuTemplateIsUploaded = false;
+    ksuTemplateUploadName = '';
+    ksuSymsText = '';
+    ksuSymsOk = false;
+    ksuUndCount = 0;
+    ksuUndMissing = 0;
+    ksuSymsProblem = '';
+    final msg = hadStale && staleDesc.isNotEmpty
+        ? staleDesc
+        : '没有 LKM 缓存（管理器 v$versionName / $versionCode）';
+    _setKsuTemplateState(
+      KsuTemplateState.missing,
+      '$msg —— 需要获取与本机管理器同版本的 KernelSU LKM（$assetName）',
+      error: msg,
+    );
+    _log('[ksu] $msg ⇒ 需要用户选择：从 GitHub 获取 / 本地上传 / 取消');
+  }
+
+  Future<bool> _applyKsuTemplateBytes(
+    Uint8List bytes, {
+    required KsuTemplateSource source,
+    required String versionName,
+    required int versionCode,
+    String uploadName = '',
+  }) async {
+    final chk =
+        checkKsuLkmMatchesManager(managerVersionCode: versionCode, lkm: bytes);
+    if (!chk.ok) {
+      _failKsuTemplate(chk.detail);
+      _log('[ksu] ✗ 模板校验失败（${source.label}）：${chk.detail}');
+      return false;
+    }
+    final symsOk = await _generateSymsTable(bytes);
+    ksuTemplateBytes = bytes;
+    ksuTemplateVersionCode = versionCode;
+    ksuTemplateVersionLabel = 'v$versionName / $versionCode';
+    ksuTemplateSha256 = chk.sha256Hex;
+    ksuTemplateSourceLabel = source.label;
+    ksuTemplateIsUploaded = source == KsuTemplateSource.uploaded;
+    ksuTemplateUploadName = uploadName;
+    final assetPart =
+        ksuTemplateAssetName.isEmpty ? '' : ' · $ksuTemplateAssetName';
+    final status =
+        'LKM ${ksuTemplateVersionLabel} 就绪（${source.label}$assetPart · ${(bytes.length / 1024).toStringAsFixed(0)}KB）'
+        '${symsOk ? '' : ' · syms 表不可用：$ksuSymsProblem'}';
+    _setKsuTemplateState(KsuTemplateState.ready, status);
+    _log('[ksu] ✓ $status');
+    return true;
+  }
+
+  Future<bool> _generateSymsTable(Uint8List lkm) async {
+    try {
+      final table = await _loadKallsymsTable();
+      final res = buildKsuSymsTable(
+        lkm: lkm,
+        table: table,
+        keep: kKsu98260SymsKeep.toSet(),
+      );
+      ksuUndCount = res.undCount;
+      ksuUndMissing = res.missing.length;
+      ksuSymsText = res.text;
+      ksuSymsOk = res.ok;
+      ksuSymsProblem = res.ok ? '' : res.detail;
+      _log('[ksu] syms 表：${res.detail}');
+      return res.ok;
+    } catch (e) {
+      ksuUndCount = 0;
+      ksuUndMissing = 0;
+      ksuSymsText = '';
+      ksuSymsOk = false;
+      ksuSymsProblem = '$e';
+      _log('[ksu] syms 表生成失败：$e');
+      return false;
+    }
+  }
+
+  Future<Map<String, int>> _loadKallsymsTable() async {
+    final cached = _ksymsTableCache;
+    if (cached != null) return cached;
+    final raw = await rootBundle.load('assets/kallsyms_6.12.58.bin.gz');
+    final table = loadKallsymsTableGz(
+        raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes));
+    _ksymsTableCache = table;
+    return table;
+  }
+
+  /// 用户点「从 GitHub 获取」：按管理器 versionName 取 Release → 下载内核对应 LKM
+  /// → 校验（sha256/ELF64 aarch64/welcome version == 管理器 versionCode）→ 按版本缓存 → 生成 syms。
+  ///
+  /// **不自动调用**（owner：不自动下载）；进度写到 [ksuTemplateStatus] / [ksuTemplateProgress]。
+  Future<KsuActionResult> fetchKsuTemplateFromGitHub() async {
+    if (_ksuDownloading) {
+      return const KsuActionResult(false, message: '正在获取 LKM，请稍候…');
+    }
+    if (!await ShizukuShell.checkPermission()) {
+      return const KsuActionResult(false,
+          message: 'Shizuku 未授权：读不到本机管理器版本，请先授权 Shizuku 再试');
+    }
+    _ksuDownloading = true;
+    try {
+      final info = await _queryKsuInfoShell();
+      _applyKsuInfo(info);
+      if (!info.installed) {
+        _setKsuTemplateState(KsuTemplateState.error, '未安装 KernelSU 管理器',
+            error: '未安装 KernelSU 管理器（me.weishu.kernelsu）：请先安装并打开一次');
+        return const KsuActionResult(false, message: '未安装 KernelSU 管理器');
+      }
+      final vc = checkKsuManagerVersion(
+          versionNameRaw: info.rawVersionName, versionCodeRaw: info.rawVersionCode);
+      if (!vc.ok || vc.versionCode == null) {
+        _setKsuTemplateState(KsuTemplateState.error, '无法校验 KernelSU 管理器版本',
+            error: vc.detail);
+        return KsuActionResult(false, message: vc.detail);
+      }
+      final versionName = vc.versionName;
+      final versionCode = vc.versionCode!;
+      final assetName = ksuLkmAssetName(
+        unameR: ksuKernelRelease,
+        androidRelease: ksuAndroidRelease,
+        arch: ksuArch.isEmpty ? 'aarch64' : ksuArch,
+      );
+      if (assetName == null) {
+        final msg = '无法从内核信息推导 KernelSU LKM 资产名（uname -r='
+            '${ksuKernelRelease.isEmpty ? '?' : ksuKernelRelease} · arch=${ksuArch.isEmpty ? '?' : ksuArch} '
+            '· android=${ksuAndroidRelease.isEmpty ? '?' : ksuAndroidRelease}）';
+        _setKsuTemplateState(KsuTemplateState.error, '无法推导 LKM 资产名', error: msg);
+        _log('[ksu] ✗ $msg');
+        return KsuActionResult(false, message: msg);
+      }
+      ksuTemplateAssetName = assetName;
+      _setKsuTemplateProgress('正在查询 GitHub Release v$versionName…', null);
+      final rel = await fetchKsuRelease(versionName);
+      final asset = pickKsuLkmAsset(rel, assetName);
+      if (asset == null) {
+        final have = rel.lkmNames;
+        final msg =
+            'GitHub Release ${rel.tag.isEmpty ? 'v$versionName' : rel.tag} 里没有 $assetName'
+            '${have.isEmpty ? '（没有任何 lkm-* 资产）' : '（可选：${have.join(', ')}）'}';
+        _setKsuTemplateState(KsuTemplateState.error, 'GitHub 没有对应 LKM 资产', error: msg);
+        _log('[ksu] ✗ $msg');
+        return KsuActionResult(false, message: msg);
+      }
+      _log('[ksu] 下载 ${asset.name}（${asset.size > 0 ? '${(asset.size / 1024).toStringAsFixed(0)}KB · ' : ''}'
+          '${asset.hasSha256 ? 'digest sha256 ${ksuShortHash(asset.sha256Hex)}' : '无 digest'}）← ${asset.url}');
+      _setKsuTemplateProgress('正在下载 $assetName（0%）…', 0);
+      var lastPct = -1;
+      final data = await downloadKsuLkm(asset, onProgress: (recv, total) {
+        final t = total > 0 ? total : asset.size;
+        if (t <= 0) {
+          _setKsuTemplateProgress(
+              '正在下载 $assetName（${(recv / 1024).toStringAsFixed(0)}KB）…', null);
+          return;
+        }
+        final pct = ((recv * 100) ~/ t).clamp(0, 100);
+        if (pct == lastPct) return;
+        lastPct = pct;
+        _setKsuTemplateProgress(
+            '正在下载 $assetName（$pct% · ${(recv / 1024).toStringAsFixed(0)}/${(t / 1024).toStringAsFixed(0)}KB）…',
+            pct / 100.0);
+      });
+      _setKsuTemplateProgress('正在校验 LKM 并生成 syms 表…', null);
+      final chk =
+          checkKsuLkmMatchesManager(managerVersionCode: versionCode, lkm: data);
+      if (!chk.ok) throw KsuLkmException(chk.detail);
+      final filesDir = await ShizukuShell.filesDir();
+      final store = KsuTemplateStore(filesDir);
+      final cachedOk = await store.writeCache(
+          assetName: assetName,
+          versionName: versionName,
+          versionCode: versionCode,
+          bytes: data);
+      if (!cachedOk) {
+        _log('[ksu] ⚠ 模板缓存写盘失败（${filesDir.isEmpty ? '拿不到 App 私有目录' : '权限/空间？'}）：本次可用，下次启动需重新获取');
+      }
+      final ok = await _applyKsuTemplateBytes(data,
+          source: KsuTemplateSource.download,
+          versionName: versionName,
+          versionCode: versionCode);
+      if (!ok) {
+        return KsuActionResult(false, message: ksuTemplateError ?? '模板校验失败');
+      }
+      final msg =
+          '已获取并缓存 LKM v$versionName / $versionCode（$assetName）${ksuSymsOk ? '' : '；但 syms 表不可用：$ksuSymsProblem'}';
+      _log('[ksu] ✓ $msg');
+      return KsuActionResult(true, message: msg);
+    } catch (e) {
+      final msg = ksuLkmErrorText(e);
+      _log('[ksu] ✗ 从 GitHub 获取 LKM 失败：$msg');
+      _setKsuTemplateState(KsuTemplateState.error, '从 GitHub 获取 LKM 失败',
+          error: '$msg\n可以重试，或用「本地上传 LKM」离线兜底');
+      return KsuActionResult(false, message: msg);
+    } finally {
+      _ksuDownloading = false;
+      if (ksuTemplateState == KsuTemplateState.downloading) {
+        ksuTemplateProgress = null;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// 使用内置兜底模板（仅当管理器版本 == 内置模板版本 3.3.2 / 32767；不自动选，用户在弹窗里点）
+  Future<KsuActionResult> useBundledKsuTemplate() async {
+    if (!ksuBundledTemplateSelectable) {
+      return const KsuActionResult(false,
+          message: '内置模板是 KernelSU v$kKsuBundledTemplateVersion（$kKsuBundledTemplateVersionCode），'
+              '与当前管理器版本不一致，不能使用');
+    }
+    try {
+      final raw = await rootBundle.load('assets/ksu_template.ko.gz');
+      final bytes = Uint8List.fromList(gzip.decode(
+          raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes)));
+      final ok = await _applyKsuTemplateBytes(bytes,
+          source: KsuTemplateSource.bundled,
+          versionName: ksuAppVersion,
+          versionCode: ksuAppVersionCode!);
+      if (!ok) {
+        return KsuActionResult(false, message: ksuTemplateError ?? '内置模板校验失败');
+      }
+      if (ksuTemplateAssetName.isNotEmpty) {
+        final filesDir = await ShizukuShell.filesDir();
+        await KsuTemplateStore(filesDir).writeCache(
+            assetName: ksuTemplateAssetName,
+            versionName: ksuAppVersion,
+            versionCode: ksuAppVersionCode!,
+            bytes: bytes);
+      }
+      return const KsuActionResult(true,
+          message: '已使用内置兜底模板 v$kKsuBundledTemplateVersion / $kKsuBundledTemplateVersionCode'
+              '（与在线资产逐字节一致）');
+    } catch (e) {
+      _failKsuTemplate('读取内置模板失败：$e');
+      return KsuActionResult(false, message: '读取内置模板失败：$e');
+    }
+  }
+
+  /// 弹窗/选项页：让用户选本地 .ko 并作为当前模板（走与在线下载相同的校验）。
+  Future<KsuActionResult> pickAndUploadKsuTemplate() async {
+    final picked = await ShizukuShell.pickKoFile();
+    if (picked == null) {
+      return const KsuActionResult(false,
+          cancelled: true, message: '已取消（或读取失败 / 文件超过 8MB）');
+    }
+    return uploadKsuTemplateBytes(picked.bytes, name: picked.name);
+  }
+
+  /// 校验并保存上传的本地 .ko（ELF64 aarch64 + welcome version == 当前管理器 versionCode）。
+  Future<KsuActionResult> uploadKsuTemplateBytes(Uint8List bytes,
+      {String name = ''}) async {
+    if (!await ShizukuShell.checkPermission()) {
+      return const KsuActionResult(false,
+          message: 'Shizuku 未授权：读不到本机管理器版本，无法校验上传的 .ko（请先授权 Shizuku）');
+    }
+    final info = await _queryKsuInfoShell();
+    _applyKsuInfo(info);
+    if (!info.installed) {
+      return const KsuActionResult(false,
+          message: '未安装 KernelSU 管理器：无法确定要校验的 versionCode');
+    }
+    final vc = checkKsuManagerVersion(
+        versionNameRaw: info.rawVersionName, versionCodeRaw: info.rawVersionCode);
+    if (!vc.ok || vc.versionCode == null) {
+      return KsuActionResult(false, message: vc.detail);
+    }
+    final assetName = ksuLkmAssetName(
+      unameR: ksuKernelRelease,
+      androidRelease: ksuAndroidRelease,
+      arch: ksuArch.isEmpty ? 'aarch64' : ksuArch,
+    );
+    if (assetName != null) ksuTemplateAssetName = assetName;
+    final chk = checkKsuLkmMatchesManager(
+        managerVersionCode: vc.versionCode!, lkm: bytes);
+    if (!chk.ok) {
+      _log('[ksu] ✗ 上传的模板校验失败（${name.isEmpty ? '未命名.ko' : name}）：${chk.detail}');
+      return KsuActionResult(false, message: '校验失败：${chk.detail}');
+    }
+    final filesDir = await ShizukuShell.filesDir();
+    final store = KsuTemplateStore(filesDir);
+    final saved = await store.saveUploaded(
+      bytes,
+      name: name,
+      versionName: vc.versionName,
+      versionCode: vc.versionCode!,
+      sha256Hex: chk.sha256Hex,
+    );
+    if (!saved) {
+      _log('[ksu] ⚠ 上传模板写盘失败（${filesDir.isEmpty ? '拿不到 App 私有目录' : '权限/空间？'}）：本次可用，下次启动需重新上传');
+    }
+    final ok = await _applyKsuTemplateBytes(bytes,
+        source: KsuTemplateSource.uploaded,
+        versionName: vc.versionName,
+        versionCode: vc.versionCode!,
+        uploadName: name);
+    if (!ok) {
+      return KsuActionResult(false, message: ksuTemplateError ?? '模板校验失败');
+    }
+    final msg =
+        '已上传并设为当前模板：${ksuTemplateStatus}${saved ? '' : '（缓存写盘失败，仅本次有效）'}';
+    _log('[ksu] ✓ $msg');
+    return KsuActionResult(true, message: msg);
+  }
+
+  /// 清除 LKM 模板缓存（上传 + 下载缓存）→ 重新按管理器版本检查（变回 missing，弹窗可重选）
+  Future<KsuActionResult> clearKsuTemplateCache() async {
+    final filesDir = await ShizukuShell.filesDir();
+    final store = KsuTemplateStore(filesDir);
+    await store.clearUploaded();
+    await store.clearCache();
+    ksuTemplateBytes = null;
+    ksuTemplateSourceLabel = '';
+    ksuTemplateVersionLabel = '';
+    ksuTemplateSha256 = '';
+    ksuTemplateVersionCode = 0;
+    ksuTemplateIsUploaded = false;
+    ksuTemplateUploadName = '';
+    ksuSymsText = '';
+    ksuUndCount = 0;
+    ksuUndMissing = 0;
+    ksuSymsOk = false;
+    ksuSymsProblem = '';
+    _log('[ksu] 已清除 LKM 模板缓存（上传 + 下载缓存）');
+    if (ksuAppInstalled &&
+        ksuAppVersion.isNotEmpty &&
+        ksuAppVersionCode != null) {
+      await _resolveLocalKsuTemplate(
+          versionName: ksuAppVersion, versionCode: ksuAppVersionCode!);
+    } else {
+      _setKsuTemplateState(KsuTemplateState.idle, '已清除 LKM 缓存；请重新检查/获取模板');
+    }
+    return const KsuActionResult(true, message: '已清除 LKM 模板缓存');
   }
 
   // ---------------------------------------------------------------- 诊断（无法 adb 时靠它排障）
@@ -973,6 +1656,10 @@ class RootChain extends ChangeNotifier {
       return;
     }
     suggestions.clear();
+    if (!ksuTemplateReady && !running) {
+      suggestions.add('KernelSU LKM 模板未就绪：$ksuTemplateNotReadyReason —— '
+          '在弹窗或「选项」里点「从 GitHub 获取」或「本地上传 LKM」（离线兜底），模板必须与管理器版本一致');
+    }
     final env = _byId[StageId.env]!;
     final perm = _byId[StageId.permissive]!;
     final p1 = _byId[StageId.phase1]!;
@@ -1034,6 +1721,10 @@ class RootChain extends ChangeNotifier {
   /// 98260 路线的建议（失败面分得很细，每条都给下一步动作）
   void _advice98260() {
     suggestions.clear();
+    if (!ksuTemplateReady && !running) {
+      suggestions.add('KernelSU LKM 模板未就绪：$ksuTemplateNotReadyReason —— '
+          '在弹窗或「选项」里点「从 GitHub 获取」或「本地上传 LKM」（离线兜底），模板必须与管理器版本一致');
+    }
     final rep = report98260;
     if (alreadyRooted) {
       suggestions.add('设备已越狱：可直接点「KernelSU」打开管理面板；如需撤销，右上角「重启」正常重启即可。');
@@ -1086,7 +1777,7 @@ class RootChain extends ChangeNotifier {
             '重启后重跑；看日志 [judge]/[anchor] 行确认是否被外人抢页。');
       } else if (v == C98260Verdict.ksuSlide) {
         suggestions.add('98260：cap16 已到但 KSU 段没跑（ksu_load.log 无 KSU_SLIDE）——'
-            '看 finit.log / 日志是否被截断；确认 /data/local/tmp/rk/syms_61258.txt 在位（226 行）。');
+            '看 finit.log / 日志是否被截断；确认 /data/local/tmp/rk/syms_61258.txt 在位（按模板 UND 自动生成）。');
       } else if (v == C98260Verdict.ksuPatch) {
         suggestions.add('98260：kopatch 失败（KO_PATCH_RC=${rep.ksu.koPatchRc ?? '?'}，'
             'PATCHED=${rep.ksu.patched ?? '?'} MISSING=${rep.ksu.missing ?? '?'}）——'
@@ -1356,6 +2047,14 @@ class RootChain extends ChangeNotifier {
       _log('[start] 冷却中（还需 ${startCooldownLeft}s）：连点/连跑只会让设备反复重启升温');
       return;
     }
+    if (!ksuTemplateReady) {
+      // 没有就绪的 LKM 模板不允许开始（界面会弹窗让用户选：从 GitHub 获取 / 本地上传 / 取消）
+      lastError = 'KernelSU LKM 模板未就绪：${ksuTemplateNotReadyReason}';
+      _log('[start] ✗ $lastError');
+      _advice();
+      notifyListeners();
+      return;
+    }
     _lastStartAt = DateTime.now();
     _rebootSeenInRun = false;
     running = true;
@@ -1564,10 +2263,17 @@ class RootChain extends ChangeNotifier {
     for (final e in assets.entries) {
       if (_stop) return;
       try {
-        final data = await rootBundle.load(e.key);
-        var bytes = data.buffer.asUint8List();
-        if (e.key.endsWith('.gz')) {
-          bytes = Uint8List.fromList(gzip.decode(bytes));
+        Uint8List bytes;
+        if (e.key == 'assets/ksu_template.ko.gz' && ksuTemplateBytes != null) {
+          // 新方向（PR #24）：模板是运行期按管理器版本解析/校验出来的（缓存/上传），
+          // 不再读 APK 里写死的 assets/ksu_template.ko.gz
+          bytes = ksuTemplateBytes!;
+        } else {
+          final data = await rootBundle.load(e.key);
+          bytes = data.buffer.asUint8List();
+          if (e.key.endsWith('.gz')) {
+            bytes = Uint8List.fromList(gzip.decode(bytes));
+          }
         }
         if (e.value == 'module.ko') {
           bytes = _uniqueModuleName(bytes);
@@ -1578,17 +2284,22 @@ class RootChain extends ChangeNotifier {
             _log('[env] 模块别名改写失败（改用内置常量）：$e');
           }
         }
-        // 资产已在位且大小一致 ⇒ 不重复写（慢链路下省时间；校准仍会跑）
+        // 资产已在位且 md5 一致 ⇒ 不重复写（慢链路下省时间；校准仍会跑）。
+        // ★ 只比大小不够：同大小不同内容（如 ml2 新旧构建都是 645760B）会被跳过，
+        //   设备上会一直留着旧二进制 ⇒ 改为比内容 md5。
+        final wantMd5 = md5.convert(bytes).toString();
         if (assetsReady) {
           final st = await ShizukuShell.run(
-              'wc -c < $workDir/${e.value} 2>/dev/null || echo 0');
+              'md5sum $workDir/${e.value} 2>/dev/null | cut -c1-32');
           final have =
-              int.tryParse(RegExp(r'\d+').firstMatch(st.out)?.group(0) ?? '') ??
-                  0;
-          if (have == bytes.length) {
+              RegExp(r'[0-9a-f]{32}').firstMatch(st.out)?.group(0) ?? '';
+          if (have == wantMd5) {
             _log(
-                '[env] ${e.value} 已存在（${(bytes.length / 1024).toStringAsFixed(0)}KB）跳过写入');
+                '[env] ${e.value} 已存在且 md5 一致（${(bytes.length / 1024).toStringAsFixed(0)}KB）跳过写入');
             continue;
+          }
+          if (have.isNotEmpty) {
+            _log('[env] ${e.value} 内容有变化（md5 $have → $wantMd5）⇒ 重写');
           }
         }
         final w = await ShizukuShell.run(
@@ -1661,9 +2372,10 @@ class RootChain extends ChangeNotifier {
         r' echo KSUAPP=$([ -n "$(pm path me.weishu.kernelsu 2>/dev/null)" ] && echo 1 || echo 0);'
         r' echo KSUDIR=$(ls -d /data/adb/ksu 2>/dev/null | head -1);'
         r' echo SUWHICH=$(command -v su 2>/dev/null || ls /data/adb/ksu/bin/su 2>/dev/null || echo);'
-        // dumpsys package 很重（binder + 枚举），只在还没拿到版本时查一次
-        r' echo KSUV=$([ -z "$KSUV_CACHE" ] && dumpsys package me.weishu.kernelsu 2>/dev/null'
-        r' | sed -n "s/.*versionName=//p" | head -1);'
+        // dumpsys package 很重（binder + 枚举），只在还没拿到版本时查一次；一次取 versionName + versionCode
+        r' KSU_DUMP=$([ -z "$KSUV_CACHE" ] && dumpsys package me.weishu.kernelsu 2>/dev/null);'
+        r' echo KSUV=$(echo "$KSU_DUMP" | sed -n "s/.*versionName=//p" | head -1);'
+        r' echo KSUVC=$(echo "$KSU_DUMP" | sed -n "s/.*versionCode=//p" | head -1);'
         r' echo RESET=$(getprop sys.resettype 2>/dev/null);'
         r' echo LASTB=$(getprop sys.boot.reason.last 2>/dev/null);');
     // ↓ 供 preflight 与界面使用
@@ -1677,8 +2389,11 @@ class RootChain extends ChangeNotifier {
             .firstMatch(r.out)
             ?.group(1) ??
         '';
-    ksuAppVersion = _normVer(
-        RegExp(r'^KSUV=(\S+)', multiLine: true).firstMatch(r.out)?.group(1) ??
+    ksuAppVersion = normalizeKsuVersionName(
+        RegExp(r'^KSUV=(.*)$', multiLine: true).firstMatch(r.out)?.group(1) ??
+            '');
+    ksuAppVersionCode = parseKsuVersionCode(
+        RegExp(r'^KSUVC=(.*)$', multiLine: true).firstMatch(r.out)?.group(1) ??
             '');
     lastResetType =
         RegExp(r'^RESET=(\S+)', multiLine: true).firstMatch(r.out)?.group(1) ?? '';
@@ -1770,9 +2485,13 @@ class RootChain extends ChangeNotifier {
       _loggedDevState = devState;
       _log('[status] $devState');
     }
-    if (ksuAppInstalled && ksuAppVersion.isNotEmpty && ksuAppVersion != kKsuManagerVersion) {
-      _log('[status] ⚠ KernelSU 管理器 v$ksuAppVersion 与本模板内核（v$kKsuManagerVersion）不同；'
-          '若 ⑦⑧ 异常，先换回 v$kKsuManagerVersion 再试');
+    if (ksuAppInstalled && ksuAppVersion.isNotEmpty) {
+      final cur = 'v$ksuAppVersion（${ksuAppVersionCode ?? '?'}）';
+      if (ksuTemplateVersionLabel.isNotEmpty &&
+          ksuTemplateVersionCode != ksuAppVersionCode) {
+        _log('[status] ⚠ KernelSU 管理器 $cur 与当前 LKM 模板（${ksuTemplateVersionLabel}）不一致：'
+            '下次预检/点开始会要求按管理器版本重新获取模板');
+      }
     }
     final skipLine = skipReason.keys.map((k) => k.name).join("、");
     if (skipLine.isNotEmpty && skipLine != _loggedSkip) {
@@ -2101,7 +2820,7 @@ class RootChain extends ChangeNotifier {
     final asset = int.tryParse((health['A'] ?? '0').trim()) ?? 0;
     final hasSu = (health['S'] ?? '0').trim() == '1';
     final ksuAppText = ksuAppInstalled
-        ? 'KSU 管理器 ${ksuAppVersion.isEmpty ? "已装" : "v$ksuAppVersion"}'
+        ? 'KSU 管理器 ${ksuAppVersion.isEmpty ? "已装" : "v$ksuAppVersion${ksuAppVersionCode == null ? '' : '（$ksuAppVersionCode）'}"}'
         : 'KSU 管理器 未装';
     return [
       if (enf.isEmpty) 'SELinux=?' else 'SELinux=$enf',
@@ -2414,16 +3133,6 @@ class RootChain extends ChangeNotifier {
     _stage(StageId.root, StageStatus.failed, detail: '模块未加载');
     lastError = '模块未加载（看日志 FINIT errno）';
     _advice();
-  }
-
-  /// su 现在能不能用（KernelSU 的 su 是"虚拟"的：文件不存在也能被内核劫持）
-  /// KernelSU 版本号规范化
-  ///
-  /// 坑：Honor 的 `dumpsys package` 输出 `versionName=v3.3.1`（自带 v 前缀），
-  /// 直接拼 " v$ver" 就成了 `vv3.3.1`，还会让版本比较假报警。
-  static String _normVer(String raw) {
-    final m = RegExp(r'[vV]?(\d+(?:\.\d+)+)').firstMatch(raw.trim());
-    return m?.group(1) ?? raw.trim();
   }
 
   // ------------------------------------------------------------------ 温度直读
@@ -2747,21 +3456,33 @@ class RootChain extends ChangeNotifier {
   /// 全程只写 /data/adb，不需要解锁 BL、不碰 boot.img。
   Future<bool> _ksuUserspaceInstall() async {
     const pkg = 'me.weishu.kernelsu';
-    // 1) 找 nativeLibDir（libksud.so / libadbroot.so 在那里）
+    // 1) 找 nativeLibDir（libksud.so / libadbroot.so 在那里）；
+    //    新管理器 APK 可能把 so 只放在 APK 里（extractNativeLibs=false）⇒ 从 APK 现提取到 workDir
     final r = await ShizukuShell.run(
         'A=\$(pm path $pkg 2>/dev/null | head -1 | sed "s/^package://")'
-        '; B=\$(dirname "\$A")'
-        '; for d in "\$B"/lib/*; do [ -f "\$d/libksud.so" ] && echo LIB=\$d; done'
+        '; B=\$(dirname "\$A"); L=""'
+        '; for d in "\$B"/lib/*; do [ -f "\$d/libksud.so" ] && [ -f "\$d/libadbroot.so" ] && { L="\$d"; break; }; done'
+        '; if [ -z "\$L" ] && [ -f "\$A" ]; then '
+        '  E1=\$(unzip -l "\$A" 2>/dev/null | grep -oE "[^ ]*libksud[.]so\$" | head -1); '
+        '  E2=\$(unzip -l "\$A" 2>/dev/null | grep -oE "[^ ]*libadbroot[.]so\$" | head -1); '
+        '  if [ -n "\$E1" ] && [ -n "\$E2" ]; then '
+        '    mkdir -p $workDir/ksu_mgr; '
+        '    unzip -p "\$A" "\$E1" > $workDir/ksu_mgr/libksud.so 2>/dev/null; '
+        '    unzip -p "\$A" "\$E2" > $workDir/ksu_mgr/libadbroot.so 2>/dev/null; '
+        '    chmod 755 $workDir/ksu_mgr/libksud.so 2>/dev/null; L=$workDir/ksu_mgr; '
+        '  fi; '
+        'fi; '
+        'echo LIB=\$L'
         '; echo DEVDIR=/data/user_de/0/$pkg'
         '; echo HAVEDEV=\$([ -d /data/user_de/0/$pkg ] && echo 1 || echo 0)');
     final lib =
         RegExp(r'^LIB=(\S+)', multiLine: true).firstMatch(r.out)?.group(1) ??
             '';
     if (lib.isEmpty) {
-      _log('[ksu] 找不到 libksud.so（pm path 拿不到 nativeLibDir）：${r.out.trim()}');
+      _log('[ksu] 找不到 libksud.so/libadbroot.so（pm path 拿不到 nativeLibDir，APK 里也没提取到）：${r.out.trim()}');
       return false;
     }
-    _log('[ksu] 用户态安装：$lib/libksud.so install …（KernelSU 自己也是跑这一条）');
+    _log('[ksu] 用户态安装：$lib/libksud.so install …（KernelSU 自己也是跑这一条；来源：$lib）');
     final cmd = '"$lib/libksud.so" install'
         ' --libadbroot "$lib/libadbroot.so"'
         ' --data-path /data/user_de/0/$pkg'
@@ -2846,11 +3567,12 @@ class RootChain extends ChangeNotifier {
     //    且只有 `is_ksud_exists()` 为真时才劫持 ⇒ 没有 /data/adb/ksud 时 `su` 就是 ENOENT。
     //  · kernel/runtime/ksud.h:6 `KSUD_PATH "/data/adb/ksud"`。
     //  · 管理器的 install()（ui/util/KsuCli.kt）只是执行
-    //    `<nativeLibDir>/libksud.so install --libadbroot <libadbroot.so> --data-path <deviceProtectedDataDir>`，
+    //    `<nativeLibDir>/libksud.so install --libadbroot <libadbroot.so> --data-path <deviceProtectedDataDir>`
+    //    （v3.3.2 仍是这条，参数未变），
     //    而 userspace/ksud/src/utils.rs::install() 就是把自己拷到 /data/adb/ksud + 解出 assets + 建软链。
     //  ⇒ 我们已经有 root（⑥ 的自制模块），可以自己把这一步做掉，**不需要解锁 BL、不需要刷 boot.img**。
     if (await _ksuSuReady() == false) {
-      // 只在「模块确实注册进 sysfs」且「本 boot 还没试过」时才动 ksud install：
+      // 只在「模块确实加载进内核」且「本 boot 还没试过」时才动 ksud install：
       // 往半加载的 KSU 模块发 prctl 有可能把内核打崩（真机出现过早期 panic，等 [crash] 证实）
       final ks = await _ksuState();
       // 门控用 /proc/modules（有 kernelsu）而不是 /sys/module（后者在 KSU LKM 上可能是缺失的）
@@ -2896,10 +3618,11 @@ class RootChain extends ChangeNotifier {
         ' · su=${(st['SU'] ?? '').isEmpty ? "缺失" : st['SU']}'
         ' · /data/adb/ksu=${(st['KSUDIR'] ?? '0') == '1' ? "已初始化" : "未初始化"}');
     if (modOk && !sysfs) {
-      // 真机实测：KernelSU LKM 报 "no extended symbol version for module_layout" /
-      // "overflow in relocation type 275"，sysfs 注册失败（/sys/module/kernelsu 确实不存在），
-      // 但 sucompat hook 已生效、su 可用 ⇒ 只记信息，不再当失败信号。
-      _log('[ksu] 注：/sys/module/kernelsu 不存在属已知现象（LKM 的 sysfs 注册失败），'
+      // KernelSU LKM 在 init 末尾主动 `kobject_del(&THIS_MODULE->mkobj.kobj)` 隐藏自己
+      // （kernel/core/init.c），所以 /sys/module/kernelsu 缺失是设计如此，不是 sysfs 注册失败；
+      // dmesg 里可能出现的 "no symbol version/module_layout" 一类警告，也是官方模板
+      // `__versions` 段为空（sh_size=0）的已知现象。最终以 su 是否可用为准。
+      _log('[ksu] 注：/sys/module/kernelsu 不存在属正常（KSU LKM 主动 kobject_del 隐藏），'
           '最终以 su 是否可用为准');
     }
     await _diag('ksu');
@@ -2933,6 +3656,8 @@ class RootChain extends ChangeNotifier {
     phase = '加载 KernelSU';
     // 注意：ksupatch 的退出码 3 只表示"有 __kcfi_typeid_* 没在 kallsyms 里"（这些是模块自带的
     // 类型哈希，必须保留原值，不是错误）。所以这里不用 && 短路，仍然尝试加载并回报各自 RC。
+    _log('[ksu] 模板：$ksuTemplateVersionLabel · $ksuTemplateSourceLabel · $ksuTemplateAssetName · '
+        'sha256 ${ksuShortHash(ksuTemplateSha256)} · ml2 uargs: $kKsuLoadUargs');
     final slideHex = calib.textSlide.toRadixString(16);
     final cmd = 'cd $workDir; chmod 755 ksupatch ml2 ksu_template.ko; '
         // ① 常规：读 /proc/kallsyms 真地址（需要能读，通常 root）
@@ -2942,7 +3667,7 @@ class RootChain extends ChangeNotifier {
         'if [ ! -s ksu_run.ko ]; then gzip -dc ksyms.bin.gz > /tmp/ksyms.txt; '
         './ksupatch ksu_template.ko ksu_run.ko --table /tmp/ksyms.txt --slide $slideHex; fi; '
         'echo PATCH_RC2=\$?; '
-        './ml2 ksu_run.ko allow_shell=1; echo LOAD_RC=\$?; '
+        './ml2 ksu_run.ko "$kKsuLoadUargs"; echo LOAD_RC=\$?; '
         'grep -c kernelsu /proc/modules; dmesg | grep -i kernelsu | tail -6';
     final r =
         await ShizukuShell.run('echo ${_shq(cmd)} | nc 127.0.0.1 5556 2>&1');
@@ -2962,6 +3687,42 @@ class RootChain extends ChangeNotifier {
         detail: 'kernelsu 未加载（patch_rc=$pr load_rc=$lr）');
     lastError = 'KSU 加载失败：patch_rc=$pr load_rc=$lr（看日志 dmesg）';
     _advice();
+  }
+
+  /// 加载后核对**内核侧** KernelSU 版本/协议（`ksud debug info`；GET_INFO ioctl 的
+  /// perm_check 是 always_allow，见 kernel/supercall/dispatch.c）。
+  ///
+  /// 先直接以 shell 执行（98260 的 ksud 在 /data/local/tmp 下可直接跑；64560 的
+  /// /data/adb/ksud 通常 shell 进不去）；输出不可解析且给了 [suPath] 时再走 `su -c`。
+  /// 不符/读不到都判失败并写 [lastError]。
+  Future<bool> _verifyKsuKernel({required String ksudPath, String? suPath}) async {
+    final expected = ksuAppVersionCode;
+    if (expected == null) {
+      lastError = '读不到 KernelSU 管理器 versionCode，无法核对内核侧 KernelSU 版本'
+          '（先确认管理器已安装且能读到版本）';
+      _log('[ksu] ✗ $lastError');
+      return false;
+    }
+    final inner = '$ksudPath debug info 2>&1';
+    var out = (await ShizukuShell.run(inner)).out.trim();
+    var chk = checkKsuKernelInfo(out, expectedVersion: expected);
+    if (!chk.ok && suPath != null && suPath.isNotEmpty) {
+      final out2 =
+          (await ShizukuShell.run('$suPath -c ${_shq(inner)}')).out.trim();
+      final chk2 = checkKsuKernelInfo(out2, expectedVersion: expected);
+      if ((chk.version == null && chk.uapiVersion == null) || chk2.ok) {
+        out = out2;
+        chk = chk2;
+      }
+    }
+    _log('[ksu] 内核侧核对（$ksudPath debug info）：${out.isEmpty ? '(空)' : out.replaceAll('\n', ' · ')}');
+    if (!chk.ok) {
+      lastError = chk.detail;
+      _log('[ksu] ✗ ${chk.detail}');
+      return false;
+    }
+    _log('[ksu] ✓ ${chk.detail}');
+    return true;
   }
 
   Future<void> _run64560Verify() async {
@@ -2991,6 +3752,14 @@ class RootChain extends ChangeNotifier {
       }
     }
     if (hitLine != null) {
+      _log('[verify] su 可用（$hitPath）：$hitLine ⇒ 核对内核侧 KSU 版本/协议…');
+      if (!await _verifyKsuKernel(
+          ksudPath: '/data/adb/ksud', suPath: hitPath)) {
+        _stage(StageId.verify, StageStatus.failed,
+            detail: '内核侧 KSU 版本/协议核对失败');
+        _advice();
+        return;
+      }
       _stage(StageId.verify, StageStatus.ok,
           detail: 'su 可用（$hitPath）· $hitLine');
       success = true;
@@ -3026,7 +3795,10 @@ class RootChain extends ChangeNotifier {
     } else if (!ksuLoaded) {
       why = 'su 不存在且 kernelsu 模块不在 /proc/modules ⇒ ⑦ 其实没成功，重跑 ⑦';
     } else {
-      why = 'su 不存在（模块在、管理器在）：看日志 [diag-root:verify-fail] 的 dmesg KSU 行';
+      why = 'su 不存在（模块在、管理器在）：看日志 [diag-root:verify-fail] 的 dmesg KSU 行。'
+          '若管理器${ksuAppVersion.isEmpty ? '' : ' v$ksuAppVersion'} 开了「限制 Shell 仅可通过 ADB 获取 Root」(shell_su_adb_only)，'
+          'Shizuku 是脱离 adbd 的 shell 进程会被内核拒绝 ⇒ 关掉该开关再重跑'
+          '（⑥ 回退路径会自动用 force_feature 把它强制关掉）';
     }
     _log('[verify] 失败原因判定：$why');
     _stage(StageId.verify, StageStatus.failed, detail: 'su 不存在');
@@ -3081,7 +3853,7 @@ class RootChain extends ChangeNotifier {
     _log('[98260] Shizuku OK, boot_id=$bootId');
 
     _stage(StageId.env, StageStatus.running, detail: '预检（管理器 / 内核 / 干净 boot）…');
-    await _preflight(requireManager: false);
+    await _preflight();
     if (_stop) return;
 
     final kr = await ShizukuShell.run('uname -r; getenforce; '
@@ -3128,7 +3900,14 @@ class RootChain extends ChangeNotifier {
     _advice();
   }
 
-  /// 部署 98260 的 9 个资产（§177：全部在 /data/local/tmp/rk/；已在位且大小一致就跳过写入）
+  /// 部署 98260 的 9 个资产（§177：全部在 /data/local/tmp/rk/；已在位且 md5 一致就跳过写入）
+  ///
+  /// 新方向（PR #24）：KernelSU 相关资产跟本机管理器版本走：
+  /// - `ksu-template.ko` ← 运行期解析的 LKM 模板（`ksuTemplateBytes`：缓存/上传；与管理器版本校验过）；
+  /// - `syms_61258.txt` ← 运行期按模板 UND + 离线符号表生成（`ksuSymsText`；含 `_printk`）；
+  /// - `ksud_kernelsu.manager` / `libadbroot.so` ← 从本机管理器 APK 现提取
+  ///   （`lib/arm64-v8a/libksud.so`、`libadbroot.so`）；提取失败且管理器恰好是 v3.3.2 才回退内置 gz；
+  /// - 其余（rk98260 / runner / kopatch / tiny / module.ko）仍是内置资产。
   Future<bool> _deploy98260Assets() async {
     final r = await ShizukuShell.run(
         'mkdir -p $workDir 2>/dev/null; chmod 755 $workDir 2>/dev/null; '
@@ -3138,29 +3917,80 @@ class RootChain extends ChangeNotifier {
       lastError = '98260 资产目录不可写：$workDir';
       return false;
     }
-    // 现有文件大小（一次 shell；用来跳过重复写入，免得每次 7MB）
+    // 现有文件 md5（一次 shell；用来跳过重复写入，免得每次 7MB）。
+    // ★ 只比大小不够：同大小不同内容（如 ml2 新旧构建都是 645760B）会被跳过。
     final paths = k98260Assets.map((a) => a.path).join(' ');
     final sz = await ShizukuShell.run(
-        'for f in $paths; do echo "\$f=\$(wc -c < \$f 2>/dev/null || echo 0)"; done');
-    final have = <String, int>{};
+        'for f in $paths; do echo "\$f=\$(md5sum \$f 2>/dev/null | cut -c1-32)"; done');
+    final have = <String, String>{};
     for (final line in sz.out.split('\n')) {
       final i = line.lastIndexOf('=');
       if (i <= 0) continue;
-      have[line.substring(0, i).trim()] =
-          int.tryParse(line.substring(i + 1).trim()) ?? 0;
+      have[line.substring(0, i).trim()] = line.substring(i + 1).trim();
     }
+
+    // 管理器 APK 现提取 ksud / libadbroot（正常路径就不部署内置的 3.3.2 兜底资产）
+    final mgrLibsOk = await _deployKsuNativeLibsFromManagerApk();
+    final allowBundledKsuFallback = ksuAppVersion == kKsuBundledTemplateVersion &&
+        ksuAppVersionCode == kKsuBundledTemplateVersionCode;
+    if (!mgrLibsOk) {
+      if (allowBundledKsuFallback) {
+        _log('[98260] ⚠ 管理器 APK 提取 ksud/libadbroot 失败 ⇒ 回退内置 v$kKsuBundledTemplateVersion 资产（管理器同版本）');
+      } else {
+        final msg =
+            '无法从本机管理器 APK 提取 ksud/libadbroot，且内置兜底只适用于管理器 v$kKsuBundledTemplateVersion'
+            '（$kKsuBundledTemplateVersionCode）——当前管理器 v$ksuAppVersion（${ksuAppVersionCode ?? '?'}）：'
+            '请确认管理器已安装且 APK 可读后重试';
+        _stage(StageId.env, StageStatus.failed, detail: 'ksud/libadbroot 提取失败');
+        lastError = msg;
+        _log('[98260] ✗ $msg');
+        return false;
+      }
+    }
+
     for (final a in k98260Assets) {
       if (_stop) return false;
       final name = a.path.split('/').last;
+      if (a.source == C98260AssetSource.managerApk && mgrLibsOk) {
+        // 已由 _deployKsuNativeLibsFromManagerApk 直接写到设备路径
+        continue;
+      }
       try {
-        final data = await rootBundle.load(a.asset);
-        var bytes = data.buffer.asUint8List();
-        if (a.gz) bytes = Uint8List.fromList(gzip.decode(bytes));
+        Uint8List bytes;
+        switch (a.source) {
+          case C98260AssetSource.template:
+            if (ksuTemplateBytes == null) {
+              _stage(StageId.env, StageStatus.failed, detail: 'LKM 模板未就绪');
+              lastError = 'LKM 模板未就绪（预检应已拦）：${ksuTemplateError ?? ''}';
+              return false;
+            }
+            bytes = ksuTemplateBytes!;
+            break;
+          case C98260AssetSource.syms:
+            if (ksuSymsText.trim().isEmpty) {
+              _stage(StageId.env, StageStatus.failed, detail: 'syms 表未生成');
+              lastError = 'syms 表未生成（98260 路线需要）：$ksuSymsProblem';
+              return false;
+            }
+            bytes = Uint8List.fromList(utf8.encode(ksuSymsText));
+            break;
+          case C98260AssetSource.managerApk:
+          case C98260AssetSource.bundled:
+            final data = await rootBundle.load(a.asset);
+            bytes = data.buffer.asUint8List();
+            if (a.gz) bytes = Uint8List.fromList(gzip.decode(bytes));
+            break;
+        }
         if (a.uniqueModuleName) bytes = _uniqueModuleName(bytes);
         final kb = (bytes.length / 1024).toStringAsFixed(0);
-        if ((have[a.path] ?? 0) == bytes.length) {
-          _log('[98260] $name 已存在（${kb}KB）跳过写入');
+        final wantMd5 = md5.convert(bytes).toString();
+        final haveMd5 = have[a.path] ?? '';
+        if (haveMd5 == wantMd5) {
+          _log('[98260] $name 已存在且 md5 一致（${kb}KB）跳过写入');
           continue;
+        }
+        if (haveMd5.isNotEmpty) {
+          _log('[98260] $name 内容有变化（md5 $haveMd5 → $wantMd5）⇒ 重写');
         }
         final w = await ShizukuShell.run(
           'cat > ${a.path} && chmod 755 ${a.path} && '
@@ -3187,6 +4017,63 @@ class RootChain extends ChangeNotifier {
       }
     }
     return true;
+  }
+
+  /// 从本机 KernelSU 管理器 APK 现提取 `libksud.so` / `libadbroot.so` 到设备路径
+  /// （`/data/local/tmp/rk/ksud_kernelsu.manager`、`libadbroot.so`）。
+  ///
+  /// 两种来源都试：① `$APK_DIR/lib/<abi>/libksud.so`（extractNativeLibs=true 的布局）；
+  /// ② APK zip 里的 `lib/<abi>/libksud.so`（`unzip -l` 找条目 → `unzip -p` 解出）。
+  /// 校验 ELF64 magic（`7f454c46`）+ 大小下限；不成功会删掉半截文件并返回 false。
+  Future<bool> _deployKsuNativeLibsFromManagerApk() async {
+    final apk = ksuApkPath;
+    final cmd = 'A=${_shq(apk)}; '
+        'if [ -z "\$A" ] || [ ! -f "\$A" ]; then A=\$(pm path me.weishu.kernelsu 2>/dev/null | head -1 | sed "s/^package://"); fi; '
+        'B=\$(dirname "\$A"); L=""; '
+        'for d in "\$B"/lib/*; do [ -f "\$d/libksud.so" ] && [ -f "\$d/libadbroot.so" ] && { L="\$d"; break; }; done; '
+        'SRC=""; '
+        'if [ -n "\$L" ]; then '
+        '  cp -f "\$L/libksud.so" $k98260Ksud; cp -f "\$L/libadbroot.so" $k98260LibAdbRoot; SRC=libdir:\$L; '
+        'else '
+        '  E1=\$(unzip -l "\$A" 2>/dev/null | grep -oE "[^ ]*libksud[.]so\$" | head -1); '
+        '  E2=\$(unzip -l "\$A" 2>/dev/null | grep -oE "[^ ]*libadbroot[.]so\$" | head -1); '
+        '  if [ -n "\$E1" ] && [ -n "\$E2" ]; then '
+        '    unzip -p "\$A" "\$E1" > $k98260Ksud 2>/dev/null; '
+        '    unzip -p "\$A" "\$E2" > $k98260LibAdbRoot 2>/dev/null; '
+        '    SRC=apk:\$E1; '
+        '  fi; '
+        'fi; '
+        'chmod 755 $k98260Ksud $k98260LibAdbRoot 2>/dev/null; '
+        'echo SRC=\$SRC; '
+        'echo KSZ=\$(wc -c < $k98260Ksud 2>/dev/null); '
+        'echo ASZ=\$(wc -c < $k98260LibAdbRoot 2>/dev/null); '
+        'echo KMAG=\$(head -c 4 $k98260Ksud 2>/dev/null | od -An -tx1 2>/dev/null | tr -d " \\n"); '
+        'echo AMAG=\$(head -c 4 $k98260LibAdbRoot 2>/dev/null | od -An -tx1 2>/dev/null | tr -d " \\n"); '
+        'echo KMD5=\$(md5sum $k98260Ksud 2>/dev/null | cut -c1-32); '
+        'echo AMD5=\$(md5sum $k98260LibAdbRoot 2>/dev/null | cut -c1-32)';
+    final r = await ShizukuShell.run(cmd, timeoutMs: 60000);
+    String g(String k) =>
+        RegExp('^$k=(.*)\$', multiLine: true).firstMatch(r.out)?.group(1)?.trim() ??
+        '';
+    final src = g('SRC');
+    final ksz = int.tryParse(g('KSZ')) ?? 0;
+    final asz = int.tryParse(g('ASZ')) ?? 0;
+    final kmag = g('KMAG').toLowerCase();
+    final amag = g('AMAG').toLowerCase();
+    final ok = src.isNotEmpty &&
+        ksz > 200 * 1024 &&
+        asz > 1024 &&
+        kmag == '7f454c46' &&
+        amag == '7f454c46';
+    if (ok) {
+      _log('[98260] ksud/libadbroot 已从管理器 APK 提取（$src · ksud ${(ksz / 1024).toStringAsFixed(0)}KB '
+          'md5 ${g('KMD5')} · libadbroot ${asz}B md5 ${g('AMD5')}）');
+      return true;
+    }
+    _log('[98260] ⚠ 管理器 APK 提取失败：src=${src.isEmpty ? '空' : src} ksz=$ksz asz=$asz '
+        'kmag=${kmag.isEmpty ? '空' : kmag} amag=${amag.isEmpty ? '空' : amag} rc=${r.code} ${r.all.trim()}');
+    await ShizukuShell.run('rm -f $k98260Ksud $k98260LibAdbRoot 2>/dev/null');
+    return false;
   }
 
   /// 98260 的触发 + KSU + 验证（一次 rk98260 运行里全部完成）
@@ -3220,7 +4107,8 @@ class RootChain extends ChangeNotifier {
     phase = '98260 触发 UAF（ONE_SHOT）';
     _log('[98260] 启动：TAG=$tag ATTEMPTS=${p.attempts} MR_TIMEOUT=${p.mrTimeoutSec} '
         'ONE_SHOT=1 CHAIN_CAP=0 STOP_ON_KSU=1 PURITY_MIN=0 FINIT_KO=$k98260FinitKo '
-        'KSU_ENABLE=${p.ksuEnabled ? 1 : 0} SU_ENABLE=${p.suEnabled ? 1 : 0}');
+        'KSU_ENABLE=${p.ksuEnabled ? 1 : 0} SU_ENABLE=${p.suEnabled ? 1 : 0} '
+        'KSU_FORCE_FEATURES=$kKsuForceFeatures');
 
     // 运行前一次性：点屏 / 保持常亮 / 压暗屏幕。
     // ★ 运行期间**不再** spawn 任何 shell（§176：外部进程分配会抢走刚 free 的目标页）。
@@ -3373,12 +4261,19 @@ class RootChain extends ChangeNotifier {
             detail: '未启用（已关「启用 su」）');
       }
       if (rep.cap16Count > 0 && ksuLoaded) {
-        success = true;
-        phase = '已越狱 + KSU 模块已加载（未启用 su）';
-        lastError = null;
-        _log('[98260] ★ 已越狱 + KSU 模块已加载（未启用 su）：kernelsu Live；'
-            '「启用 su」关 ⇒ 不启用 sucompat / 不做 su 验证');
-        await cleanupAfterSuccess();
+        final kOk = await _verifyKsuKernel(
+            ksudPath: k98260Ksud, suPath: rep.success ? 'su' : null);
+        if (!kOk) {
+          _stage(StageId.verify, StageStatus.failed,
+              detail: '内核侧 KSU 版本/协议核对失败');
+        } else {
+          success = true;
+          phase = '已越狱 + KSU 模块已加载（未启用 su）';
+          lastError = null;
+          _log('[98260] ★ 已越狱 + KSU 模块已加载（未启用 su）：kernelsu Live；'
+              '「启用 su」关 ⇒ 不启用 sucompat / 不做 su 验证');
+          await cleanupAfterSuccess();
+        }
       } else {
         lastError =
             rep.cap16Count > 0 ? _ksuFailDetail98260(rep) : _failDetail98260(rep);
@@ -3389,15 +4284,21 @@ class RootChain extends ChangeNotifier {
         }
       }
     } else if (rep.success) {
-      _stage(StageId.verify, StageStatus.ok,
-          detail: rep.ksu.suIdLine.isNotEmpty
-              ? rep.ksu.suIdLine
-              : 'su -c id = uid=0(root) context=u:r:ksu:s0');
-      success = true;
-      phase = '越狱成功';
-      lastError = null;
-      _log('[98260] ★ 全链成功：${rep.ksu.suIdLine}');
-      await cleanupAfterSuccess();
+      final kOk = await _verifyKsuKernel(ksudPath: k98260Ksud, suPath: 'su');
+      if (!kOk) {
+        _stage(StageId.verify, StageStatus.failed,
+            detail: '内核侧 KSU 版本/协议核对失败');
+      } else {
+        _stage(StageId.verify, StageStatus.ok,
+            detail: rep.ksu.suIdLine.isNotEmpty
+                ? rep.ksu.suIdLine
+                : 'su -c id = uid=0(root) context=u:r:ksu:s0');
+        success = true;
+        phase = '越狱成功';
+        lastError = null;
+        _log('[98260] ★ 全链成功：${rep.ksu.suIdLine}');
+        await cleanupAfterSuccess();
+      }
     } else {
       if (rep.cap16Count > 0) {
         // rk98260 的 su 自检可能没跑到/时序不对：自己再试一次（此时已无竞态窗口）
@@ -3445,6 +4346,14 @@ class RootChain extends ChangeNotifier {
       }
     }
     if (hitLine != null) {
+      _log('[98260 verify] su 可用（$hitPath）：$hitLine ⇒ 核对内核侧 KSU 版本/协议…');
+      if (!await _verifyKsuKernel(ksudPath: k98260Ksud, suPath: hitPath)) {
+        _stage(StageId.verify, StageStatus.failed,
+            detail: '内核侧 KSU 版本/协议核对失败');
+        _advice();
+        notifyListeners();
+        return;
+      }
       _stage(StageId.verify, StageStatus.ok, detail: 'su 可用（$hitPath）· $hitLine');
       success = true;
       phase = '越狱成功';
@@ -3638,4 +4547,42 @@ class _C98260LiveReader {
       finitLog: _finit.toString(),
     );
   }
+}
+
+/// 一次 shell 读到的 KernelSU 管理器 / 内核现场（见 `RootChain._queryKsuInfoShell`）
+class _KsuInfo {
+  final String rawOut;
+  final bool installed;
+  final String rawVersionName;
+  final String rawVersionCode;
+  final bool ksuDirReady;
+  final String suPath;
+  final String apkPath;
+  final String kernelRelease;
+  final String arch;
+  final String androidRelease;
+
+  const _KsuInfo({
+    required this.rawOut,
+    required this.installed,
+    required this.rawVersionName,
+    required this.rawVersionCode,
+    required this.ksuDirReady,
+    required this.suPath,
+    required this.apkPath,
+    required this.kernelRelease,
+    required this.arch,
+    required this.androidRelease,
+  });
+}
+
+/// 模板相关操作（从 GitHub 获取 / 本地上传 / 清除 / 内置兜底）的结果（界面直接显示 [message]）
+class KsuActionResult {
+  final bool ok;
+
+  /// 用户取消（如文件选择器取消）—— 不算错误
+  final bool cancelled;
+  final String message;
+
+  const KsuActionResult(this.ok, {this.cancelled = false, required this.message});
 }

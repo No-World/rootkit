@@ -6,8 +6,8 @@ control installation" of the GPL-2.0 KernelSU LKM.
 
 | 文件 | 产物 | 作用 |
 |---|---|---|
-| `ksupatch.c` | `assets/ksupatch` | 把 LKM 的 UND 符号改成 `SHN_ABS` 绝对地址 |
-| `modload.c` | `assets/ml2` | `finit_module` 加载器 |
+| `ksupatch.c` | `assets/ksupatch` | 把 LKM 的 UND 符号改成 `SHN_ABS` 绝对地址 + vermagic 改写 / SHN_XINDEX |
+| `modload.c` | `assets/ml2` | `finit_module` 加载器（多个 argv 自动拼成 uargs；`modload file.ko [param=value ...]`） |
 | `koquery.c` | `assets/koquery` | 读取 `.ko` 的 vermagic / `module_layout` CRC |
 
 构建（静态 aarch64）：

@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
@@ -15,6 +14,17 @@ class ShellResult {
 
   @override
   String toString() => 'rc=$code\n$all';
+}
+
+/// 用户通过系统文件选择器（SAF）选中的本地 .ko 文件
+class PickedKoFile {
+  /// 文件显示名（仅展示 / 日志用，可能是空串）
+  final String name;
+
+  /// 文件内容（Kotlin 侧读好 base64 回传）
+  final Uint8List bytes;
+
+  const PickedKoFile(this.name, this.bytes);
 }
 
 /// Shizuku shell 通道（Kotlin 侧用 Shizuku.newProcess 以 shell 身份执行）
@@ -67,6 +77,22 @@ class ShizukuShell {
       return await _ch.invokeMethod<bool>('openApp', {'pkg': pkg}) ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// 打开系统文件选择器（SAF，无需存储权限）选一个本地 `.ko`，返回文件名 + 字节。
+  ///
+  /// 用户取消 / 无文件选择器 / 超过上限（8MB）返回 null（调用方给「已取消 / 太大」文案）。
+  static Future<PickedKoFile?> pickKoFile() async {
+    try {
+      final m = await _ch.invokeMethod<Map<dynamic, dynamic>>('pickKo');
+      if (m == null) return null;
+      final b64 = (m['b64'] as String?) ?? '';
+      if (b64.isEmpty) return null;
+      final name = (m['name'] as String?) ?? '';
+      return PickedKoFile(name, Uint8List.fromList(base64Decode(b64)));
+    } catch (_) {
+      return null;
     }
   }
 

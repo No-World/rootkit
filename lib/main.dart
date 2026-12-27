@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'chain.dart';
+import 'ksu_lkm.dart';
 import 'shizuku.dart';
 import 'ui/app_links.dart';
 import 'ui/bottom_bar.dart';
 import 'ui/dialogs/calib_dialog.dart';
 import 'ui/dialogs/disclaimer_dialog.dart';
+import 'ui/dialogs/ksu_lkm_dialog.dart';
 import 'ui/dialogs/reboot_dialog.dart';
 import 'ui/dialogs/stages_dialog.dart';
 import 'ui/dialogs/success_dialog.dart';
@@ -82,6 +84,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Timer? _coolTick;   // 冷却倒计时用（1s，纯 UI，不 spawn shell）
   bool _pollBusy = false;
   bool _statusProbed = false;
+  bool _ksuAutoPrompted = false; // 启动时「获取 LKM 模板」弹窗是否已自动弹过（取消后再点开始才会再弹）
 
   @override
   void initState() {
@@ -107,9 +110,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (mounted && _shizuku) _probeStatusOnce();
     // 读回「跳过此版本」/「不再提醒」的记录（App 私有 prefs，和选项同一套；见 update_controller.dart）
     await _updates.loadPrefs();
+    // KernelSU LKM 模板：启动只检查本地缓存/上传（**不自动下载**）；
+    // 没有缓存 / 管理器版本与缓存不一致 ⇒ 弹窗让用户选（从 GitHub 获取 / 本地上传 / 取消）。
+    unawaited(_checkKsuTemplateAndMaybePrompt());
     // 等首帧 / 免责声明稳住再发请求，开屏不抢带宽
     await Future<void>.delayed(const Duration(seconds: 2));
     if (mounted) _updates.maybeCheck();
+  }
+
+  /// KernelSU LKM 模板：启动/授权后检查本地缓存与上传（不联网）；缺失/不一致弹窗让用户选
+  Future<void> _checkKsuTemplateAndMaybePrompt({bool allowPrompt = true}) async {
+    if (chain.busy) return;
+    await chain.checkKsuTemplate(trigger: '启动');
+    if (!mounted || chain.busy) return;
+    if (!allowPrompt) return;
+    await _promptKsuTemplateIfNeeded();
+  }
+
+  /// 弹「KernelSU LKM 模板」弹窗（若需要且当前没有别的弹窗压着）；本次启动只自动弹一次
+  Future<void> _promptKsuTemplateIfNeeded() async {
+    if (!mounted || chain.busy || _ksuAutoPrompted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    if (!chain.ksuTemplateNeedsPrompt) return;
+    _ksuAutoPrompted = true;
+    await showKsuLkmDialog(context, chain,
+        reason: chain.ksuTemplateNotReadyReason);
+  }
+
+  /// 「开始越狱」：模板未就绪时弹「获取 LKM 模板」弹窗（取消后再点开始会再弹），就绪了才真正开始
+  Future<void> _onStart() async {
+    if (chain.running) return;
+    if (!chain.ksuTemplateReady) {
+      await showKsuLkmDialog(context, chain,
+          reason: chain.ksuTemplateNotReadyReason);
+      return;
+    }
+    await chain.start();
   }
 
   /// 主动轮询 Shizuku 授权状态：用户在别的界面授权/撤销后，本界面 3 秒内跟上
@@ -131,6 +167,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         setState(() => _shizuku = true);
         // 授权成功 ⇒ 立刻开始空闲期轮询（内部先刷一次健康条）
         chain.startHealthPolling();
+        // 授权后补一次 LKM 模板检查（启动时没权限时只停在 idle）
+        unawaited(_checkKsuTemplateAndMaybePrompt());
       } else if (ok && _shizuku) {
         // 这个 3s 定时器只负责"权限还活着吗"（binder 查询，不 spawn 进程）；
         // 状态刷新交给 startHealthPolling 的 5s 轮询（空闲期才跑）。
@@ -208,7 +246,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ok = r.out.contains('RK_OK');
     }
     if (mounted) setState(() => _shizuku = ok);
-    if (ok) _probeStatusOnce();
+    if (ok) {
+      _probeStatusOnce();
+      if (chain.ksuTemplateState == KsuTemplateState.idle) {
+        unawaited(_checkKsuTemplateAndMaybePrompt());
+      }
+    }
   }
 
   /// 授权后自动探测一次设备现状（打开 App 即显示「现状：…」，无需点开始）
@@ -245,6 +288,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!shown) return;
     // 开屏弹窗关掉了：若更新检查早就出结果（有新版）但当时没机会弹，现在补一次
     _updates.maybeAutoPopup();
+    // 开屏弹窗关掉了：若 LKM 模板缺失/不一致且还没自动弹过，现在补弹一次
+    await _promptKsuTemplateIfNeeded();
   }
 
   /// 选项页里的「重新校准（5 项自动探测）」：跑一遍并弹校准结果
@@ -333,7 +378,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               const SizedBox(height: 6),
               Expanded(child: LogPanel(chain: chain)),
               const SizedBox(height: 8),
-              bottomButtons(chain),
+              bottomButtons(chain, onStart: _onStart),
             ],
           ),
         ),

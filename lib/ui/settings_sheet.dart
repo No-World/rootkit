@@ -4,6 +4,7 @@ import '../chain.dart';
 import '../github_icon.dart';
 import '../update_controller.dart';
 import 'app_links.dart';
+import 'dialogs/ksu_lkm_dialog.dart';
 
 /// 选项页（AppBar 右侧「选项」按钮）
 ///
@@ -233,6 +234,98 @@ Future<void> showSettingsSheet(
                     await chain.setOptions(suEnable: v);
                     if (ctx2.mounted) setSt(() {});
                   },
+                ),
+                // ── KernelSU LKM 模板（跟本机管理器版本走；不自动下载）──
+                // 缺失/不一致时启动或点「开始越狱」会弹窗让用户选（从 GitHub 获取 / 本地上传 / 取消）。
+                const Divider(height: 16),
+                ListenableBuilder(
+                  listenable: chain,
+                  builder: (ctx3, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.extension_rounded, size: 20),
+                        title: const Text('KernelSU LKM 模板',
+                            style: TextStyle(fontSize: 14)),
+                        subtitle: Text(chain.ksuTemplateDetailText,
+                            style: const TextStyle(fontSize: 11)),
+                      ),
+                      Wrap(
+                        spacing: 2,
+                        runSpacing: 2,
+                        children: [
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                                minimumSize: const Size(0, 28),
+                                tapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap),
+                            onPressed: chain.running
+                                ? null
+                                : () async {
+                                    await showKsuLkmDialog(ctx2, chain,
+                                        reason:
+                                            chain.ksuTemplateNotReadyReason);
+                                    if (ctx2.mounted) setSt(() {});
+                                  },
+                            icon: const Icon(Icons.cloud_download_rounded,
+                                size: 15),
+                            label: const Text('从 GitHub 获取 / 重试',
+                                style: TextStyle(fontSize: 11.5)),
+                          ),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                                minimumSize: const Size(0, 28),
+                                tapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap),
+                            onPressed: chain.running
+                                ? null
+                                : () async {
+                                    final r = await chain
+                                        .pickAndUploadKsuTemplate();
+                                    if (ctx2.mounted) {
+                                      setSt(() {});
+                                      ScaffoldMessenger.of(ctx2).showSnackBar(
+                                          SnackBar(content: Text(r.message)));
+                                    }
+                                  },
+                            icon: const Icon(Icons.upload_file_rounded,
+                                size: 15),
+                            label: const Text('本地上传 .ko',
+                                style: TextStyle(fontSize: 11.5)),
+                          ),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                                minimumSize: const Size(0, 28),
+                                tapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap),
+                            onPressed: chain.running
+                                ? null
+                                : () async {
+                                    final r =
+                                        await chain.clearKsuTemplateCache();
+                                    if (ctx2.mounted) {
+                                      setSt(() {});
+                                      ScaffoldMessenger.of(ctx2).showSnackBar(
+                                          SnackBar(content: Text(r.message)));
+                                    }
+                                  },
+                            icon: const Icon(Icons.delete_outline_rounded,
+                                size: 15),
+                            label: const Text('清除 LKM 缓存',
+                                style: TextStyle(fontSize: 11.5)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
                 // 和上面的开关一样：标题 + 说明在左，控件在右（同一行）。
                 // 原来是 4 个挤一排的 SegmentedButton，既占整行又挤。

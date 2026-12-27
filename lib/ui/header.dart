@@ -133,6 +133,8 @@ class HeaderCard extends StatelessWidget {
     // 当前路线所用的 CVE 编号（64560 → CVE-2026-64560 / 98260 → CVE-2026-98260）
     // —— 直接显示在状态条最前面（CVE 号本身就说明了哪条链，不再拼「路线 98260」）
     items.add(chain.route.cve);
+    // KernelSU LKM 模板就绪状态（跟管理器版本走；缺失/不一致时会弹窗让用户选）
+    items.add(chain.ksuTemplateChipText);
     final t = int.tryParse(h['T'] ?? '');
     if (t != null && t > 0) {
       // 分档与参考实现一致：≤40 最佳 / ≤55 可用 / >55 偏高
@@ -157,7 +159,7 @@ class HeaderCard extends StatelessWidget {
       items.add('KSU 未加载');
     }
     items.add(chain.ksuAppInstalled
-        ? '管理器 ${chain.ksuAppVersion.isEmpty ? "已装" : "v${chain.ksuAppVersion}"}'
+        ? '管理器 ${chain.ksuAppVersion.isEmpty ? "已装" : "v${chain.ksuAppVersion}${chain.ksuAppVersionCode == null ? "" : "(${chain.ksuAppVersionCode})"}"}'
         : '管理器 未装');
     items.add((h['S'] ?? '0').trim() == '1' ? 'su ✓' : 'su ✗');
     if ((h['A'] ?? '').isNotEmpty) items.add('资产 ${h['A']}/${chain.assetTotal}');

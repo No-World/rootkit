@@ -1,5 +1,7 @@
-# KernelSU v3.3.1 LKM distributed by this repository
+# KernelSU v3.3.2 binaries distributed by this repository
 # Upstream source tarball SHA256:
-# c5fae490867afe789b15805b3839578db0e295ea59a75040b95829ec7e475c52
-7e25d68419d08535d35e3630d9f0ff1a08e97a7026d36e878991eecb13554d9f  assets/ksu_template.ko
-d49ab5e61cee71f3638e87510bfd110383c8804f3c57da4879fc805e07caee13  assets/ksu_template.ko.gz
+# a4e14f76f04569cc18cb32b8b6b75c3c4613d2964b75ddf19eafa4edeb47e4b3
+88dfa46395894a77bce9faeb617546a602f6b415c919c6253ffe7c8e5946ff85  assets/ksu_template.ko
+8896d475aec20a7b05d90e2c48ecb6b9b92b37031af5b0286973d691b3c36991  assets/ksu_template.ko.gz
+dacf0587ff08246d688085a10afc15fd6391569e5ec31ec55b8e7fdaa60d1b7e  assets/98260/ksud_kernelsu.manager.gz
+fc6111adae1c5e478a5f2fb9001f178cf708bc63abd7c9b5405f3ff80adfec71  assets/98260/libadbroot.so.gz

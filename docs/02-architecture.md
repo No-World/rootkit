@@ -23,7 +23,7 @@
 │  x645  exploit        pc  候选探针             │
 │  module.ko 自制模块   ml2 finit 加载器          │
 │  ksupatch / koquery  KSU 打补丁 / 读 CRC        │
-│  ksu_template.ko 官方 LKM  ksyms.bin.gz 符号表 │
+│  ksu_template.ko 运行期模板  ksyms.bin.gz 符号表 │
 └──────────────────────────────────────────────┘
 ```
 
@@ -36,10 +36,13 @@ UI 文件划分（`lib/`，`main.dart` 只剩 `RootKitApp` + `HomePage` 骨架�
 | `ui/header.dart` | 头部状态卡 / 健康条（`healthRow` / `chip`）/ 建议卡 |
 | `ui/home_app_bar.dart` | AppBar：主页 / 选项 / 重启菜单 / Shizuku 授权 |
 | `ui/log_panel.dart` | 日志卡 + 全屏日志 + 历史日志 + 两态气泡（灰「回到底部 ↓」/ 绿「新日志 ↓」）+ `logIsAtBottom` / `LogFollowState` / `copyLogs` |
-| `ui/settings_sheet.dart` | 选项页 |
-| `ui/bottom_bar.dart` | 开始越狱 / 停止 / KernelSU 三个按钮 |
+| `ui/settings_sheet.dart` | 选项页（含 KernelSU LKM 模板：状态/来源/清除/上传/从 GitHub 获取） |
+| `ui/bottom_bar.dart` | 开始越狱 / 停止 / KernelSU 三个按钮（LKM 未就绪时显示原因、点击弹获取弹窗） |
 | `ui/app_links.dart` | GitHub 链接（主页 / third_party 合规材料） |
-| `ui/dialogs/` | 成功 / 更新 / 校准 / 免责声明 / 阶段进度 / 重启确认 弹窗 |
+| `ui/dialogs/` | 成功 / 更新 / 校准 / 免责声明 / 阶段进度 / 重启确认 / **KernelSU LKM 模板（获取·上传·进度）** 弹窗 |
+| `ksu_lkm.dart` | KernelSU LKM 动态解析（资产名/Release 解析/HTTP 下载/LKM 校验/按版本缓存/上传存储） |
+| `ksu_syms.dart` | ELF `.symtab` UND 解析 + 离线表 + 98260 syms 生成 + 64560 覆盖率检查 |
+| `ksu_version_gate.dart` | 版本闸：管理器版本读取、LKM↔管理器 consistency、`ksud debug info` 核对 |
 
 ## 2. Shizuku 双接口
 
@@ -77,7 +80,11 @@ env(部署+校准) → ①permissive → ②probe cred → ③零写 cap_bset
    **改了源码必须重跑脚本**：否则会出现「源码已改、APK 里还是旧构建」的假象；
    `test/payload_assets_test.dart` 用「只有新源码才编得出来的锚点串」拦这类不同步（纯 Dart，CI 能跑）。
 2. 运行期（env 阶段）：`cat > 文件`（stdin 传 base64 二进制）→ `chmod 755` → `wc -c` 校验字节数
-   （只校验文件名会把“半截文件”判成成功）；
+   （只校验文件名会把“半截文件”判成成功）；已存在且 md5 一致则跳过写入。
+   **KernelSU 相关件不写死**（PR #24，见 [`docs/07-ksu-332-adaptation.md`](07-ksu-332-adaptation.md)）：
+   `ksu_template.ko` 来自运行期模板（按本机管理器版本从 GitHub 获取/本地上传/同版本缓存）,
+   `syms_61258.txt` 用模板 UND + 离线表运行期生成，`ksud_kernelsu.manager`/`libadbroot.so` 从本机管理器 APK 现提取；
+   内置 v3.3.2 资产只作兜底/种子。
 3. 目录权限 `755`：该目录里的二进制会被 **root shell 以 root 执行**，
    若为 `777`，任何 App 都能替换 `ksupatch`/`ksu_template.ko` 实现提权；
 4. 成功后（可选）：停 5556 root shell、删除原生件与 `/tmp` 临时文件，仅保留日志。
@@ -104,7 +111,7 @@ env(部署+校准) → ①permissive → ②probe cred → ③零写 cap_bset
 | `flutter create` 默认（3 ABI + 未压缩资产） | 43.6MB |
 | 仅 arm64 + 资产 gzip | 16.5MB |
 | + 离线符号表（1.07MB gz） | 19.1MB |
-| 符号表瘦身到 394KB（只留 `T/D/B/R` + KSU 所需 225 个白名单） | **17.5MB** |
+| 符号表瘦身到 394KB（只留 `T/D/B/R` + KSU 所需 242 个白名单） | **17.5MB** |
 | + 收款码（2 张 512×512） | 17.9MB |
 
 ## 7. 失败面与提示
