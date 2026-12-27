@@ -20,6 +20,14 @@
   - 测试：`test/chain98260_log_test.dart` 新增 §178 组（pending 僵尸识别 / `ksu.allGreen` / live 完成与成功判据 /
     grace 兜底）；`test/chain98260_env_test.dart` 断言 `HOLD_MAX_S` 不下发 + 资产是新二进制。
     文档：`docs/06-cve-2026-98260-route.md` §2 / §3 / §4.1.1 / §6 同步。
+  - **真机验证（2026-12-27，MLY-AN00 / 6.12.58，干净 boot；PR #27 + PR #24 合并的 debug 包）**：
+    回归型 ×3（attempt 1 直接命中、无 pending）全部通过 —— `live reader 已读到结论（44s/44s/42s）⇒ 认定完成`、
+    `ksu_load.log` 全绿、`su -c id` 正常、`boot_id` 不变、无 panic；复现型 ×1（先 miss 登记 pending 僵尸，
+    见 `docs/06` §4.1.2）通过 —— attempt 1 `判据未覆盖（ah=0）⇒ 不收尸` 登记 `pending 僵尸 pid=20868`，
+    attempt 2 命中后 `[hold] ★★ 未收尸僵尸 1 个 [20868] ⇒ 常驻 park`（`[hold] 存活中（305s）` 仍在、
+    无 `TEND`/`.done`）、App `live reader 已读到结论（112s）`（此时 `ShizukuShell.run` 的 `sh -c` 仍存活）、
+    `[clean] ⚠ 日志里有 pending 僵尸 ⇒ 拒绝 pkill rk98260`、僵尸 `Z PPid=20767` 未被 reparent、
+    `boot_id` 不变（无 panic）；证据见 `docs/06` §4.1.2。
 - **★ KernelSU LKM 模板改为「跟本机管理器版本走」**（PR #24；替换原来「写死 v3.3.2 + 严格匹配 3.3.2/32767」）：
   - **读管理器版本**：`_queryKsuInfoShell` 一次读 `dumpsys package me.weishu.kernelsu` 的 versionName
     （`normalizeKsuVersionName` 去 Honor 的 `v` 前缀）+ versionCode（`parseKsuVersionCode`）、`pm path`、
