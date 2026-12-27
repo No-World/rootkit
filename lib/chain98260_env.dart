@@ -78,7 +78,7 @@ class C98260Asset {
 /// §177 资产（9 件，全部落 `/data/local/tmp/rk/`）：
 /// | 设备路径 | 来源 | 作用 |
 /// |---|---|---|
-/// | rk98260 | assets/98260/rk98260.gz | ONE_SHOT 全链二进制（§177 改名，md5 5d045302…） |
+/// | rk98260 | assets/98260/rk98260.gz | ONE_SHOT 全链二进制（§177 改名；§178 新建：pending 台账 + 禁 HOLD_MAX_S 自杀；md5 09d5ba57…，1,083,752 B） |
 /// | rk98260_run.sh | assets/98260/rk98260_run.sh | 设备侧 runner（固定 env，跑 rk98260） |
 /// | rk98260_kopatch | assets/98260/rk98260_kopatch.gz | 自研 kopatch：按当前 slide 打 KSU 模板（vermagic + SHN_ABS） |
 /// | tiny | assets/98260/tiny | EXEC_TARGET（336B 死循环 stub） |
@@ -180,7 +180,10 @@ Map<String, String> chain98260EnvMap({
       'POSTREAP_DIFF': '0',
       'POSTREAP_INPROC': '0',
       'ANCHOR_FIRST': '1',
-      'HOLD_MAX_S': '20',
+      // ★ §178：**不下发 HOLD_MAX_S**（BASE 里的旧值 20 已删）。
+      //   `HOLD_MAX_S=20` 会让「有 pending 僵尸 ⇒ 常驻 park」分支 20s 后 `_exit(0)`，
+      //   把僵尸交给 init 收尸 ⇒ `release_task → cleanup_timerqueue → rb_erase(stale)` ⇒ panic 重启
+      //   （§178 四份日志里 3 份重启就是这条路）。不下发 ⇒ rk98260 默认 0（不超时退出）。
       'FAST_REARM_ON_FREE': '1',
       'SELF_ANCHOR_PROC_SELF': '1',
       'HELPER_WAIT_MS': '0',
@@ -231,7 +234,11 @@ String chain98260Env({
   return m.entries.map((e) => '${e.key}=${e.value}').join(' ');
 }
 
-/// 整链启动命令（Shizuku shell 以 uid 2000 执行；会阻塞到 rk98260_run.sh 结束）。
+/// 整链启动命令（Shizuku shell 以 uid 2000 执行）。
+///
+/// 注意（§178）：有 pending 僵尸时 rk98260 会**常驻 park**（不退出）⇒ 这条命令（以及
+/// `rk98260_run.sh` 的 `wait`）不会返回。App 侧不再等它返回：完成判据由 live reader
+/// 读到 `SUCCESS` + `ksu_load.log` 全绿决定（`chain98260_log.dart::is98260LiveFinished`）。
 ///
 /// 与 host 端 `rk98260_shot_wsl.sh` 的 `adb shell "cd /data/local/tmp/rk && env TAG=… … sh rk98260_run.sh"`
 /// 等价；另外多做了两件事：

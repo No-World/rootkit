@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -74,13 +75,21 @@ void main() {
       expect(kv['PURITY_MIN'], '0');
     });
 
+    test('§178：不下发 HOLD_MAX_S（否则有 pending 僵尸时 20s 后 _exit(0) 交 init 收尸 → panic）', () {
+      // §178：HOLD_MAX_S=20 会让 rk98260 的「有 pending 僵尸 ⇒ 常驻 park」分支 20s 后自杀
+      // ⇒ 僵尸 reparent 给 init ⇒ init wait4 收尸 ⇒ timerqueue_del 踩 stale node ⇒ panic 重启。
+      // 必须整键不下发（rk98260 默认 0 = 不超时退出）。
+      expect(kv.containsKey('HOLD_MAX_S'), isFalse);
+      expect(chain98260Env(tag: tag).contains('HOLD_MAX_S'), isFalse);
+      expect(chain98260LaunchCmd(tag: tag).contains('HOLD_MAX_S'), isFalse);
+    });
+
     test('BASE（s174_chain_wsl.sh）里的关键键都在', () {
       const base = {
         'PLANT_BOTH_CRED': '0',
         'TILE_FILL_ALL': '0',
         'SELF_ANCHOR_PROBE': '1',
         'ANCHOR_FIRST': '1',
-        'HOLD_MAX_S': '20',
         'FAST_REARM_ON_FREE': '1',
         'POSTREAP_STOP_SPRAY': '1',
         'NO_ORDER0_HALF': '1',
@@ -320,6 +329,20 @@ void main() {
         expect(File(p).existsSync(), isTrue, reason: p);
         expect(pub.contains('- $p'), isTrue, reason: p);
       }
+    });
+
+    test('§178：assets/98260/rk98260.gz 是修后的新二进制（不是 v1.1.0 的旧件）', () {
+      // §178（2026-12-26）：新二进制解压后 1,083,752 B（旧 1,083,600 B；md5 09d5ba57… / 旧 5d045302…）。
+      // 用「解压长度 + 新日志字符串」钉死，防止打包时忘了换资产（旧二进制在有 pending 僵尸时
+      // 成功收尸会误清标记 → 主进程退出 → init 收尸 → panic 重启）。
+      final raw = File('assets/98260/rk98260.gz').readAsBytesSync();
+      final bin = gzip.decode(raw);
+      expect(bin.length, 1083752);
+      expect(bin.sublist(0, 4), [0x7f, 0x45, 0x4c, 0x46]); // ELF
+      final txt = utf8.decode(bin, allowMalformed: true);
+      // 新二进制才有的 §178 行（HOLD_MAX_S 被忽略 / pending 台账 park）
+      expect(txt.contains('§178：HOLD_MAX_S'), isTrue);
+      expect(txt.contains('未收尸僵尸'), isTrue);
     });
 
     test('大件不是空壳（§177 新文件；rk98260_run.sh 含 PURITY_MIN 看门狗开关）', () {

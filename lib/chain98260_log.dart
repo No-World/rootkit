@@ -228,6 +228,21 @@ class C98260Ksu {
     final ctx = suCtx.contains('u:r:ksu:s0') || suIdLine.contains('u:r:ksu:s0');
     return (suIdRc == 0 && (uid0 || ctx)) || (uid0 && ctx);
   }
+
+  /// `ksu_load.log` **全绿**（KSU 段从头到尾成功；§178 live 完成判据的第二半）：
+  ///   slide 有 → kopatch 成功（`PATCHED≥1 MISSING=0 KO_PATCH_RC=0`）→ finit 成功（含 EEXIST 幂等）
+  ///   → kernelsu 在 /proc/modules → 用户态收尾 RC 全 0 →（启用 su 时）su 闭环。
+  /// 注：`SU_ENABLE=0`（关掉「启用 su」）时没有 su 验证，不算失败；`KSU_ENABLE=0`（关掉 KSU 段、
+  /// ksu_load.log 为空）由调用方（is98260LiveSuccess）的 `ksuEnabled` 分支处理。
+  bool get allGreen =>
+      slide.isNotEmpty &&
+      koPatchRc == 0 &&
+      patched != null &&
+      (missing ?? 0) == 0 &&
+      finitLoaded &&
+      loaded &&
+      tailOk &&
+      (!suWasEnabled || suOk);
 }
 
 /// `finit.log`（cap16 后 anchor 加载 FINIT_KO=module.ko）
@@ -278,6 +293,19 @@ class C98260Report {
   /// `[pid] pid=… comm=mrc34`
   int? mrcPid;
   int? startUid;
+
+  /// §178：日志里**登记过的 pending 僵尸** pid（`[uaf] ★ 登记 pending 僵尸 pid=N…` /
+  /// `[uaf] 僵尸保留 pid=N…`）。rk98260 不收尸时留它们活着，自己必须常驻 park；
+  /// 主进程一死 → 僵尸 reparent 给 init → init wait4 收尸 → 概率性 timerqueue_del panic。
+  /// ⇒ App 侧**停止/清理时绝对不能 `pkill -9 -x rk98260`**（见 `hasPendingZombie`）。
+  final List<int> pendingZombiePids = [];
+
+  /// 日志里出现「还有 N 个 pending 僵尸 / 未收尸僵尸 N 个 / pending=N」（N>0），
+  /// 但那一行没带具体 pid 列表（`[hold]` 行只报数量）。
+  bool holdSawPending = false;
+
+  /// 有没有 pending 僵尸（pid 台账非空或 `[hold]` 行报了 pending 数 > 0）
+  bool get hasPendingZombie => pendingZombiePids.isNotEmpty || holdSawPending;
 
   final C98260Ksu ksu = C98260Ksu();
   final C98260Finit finit = C98260Finit();
@@ -415,6 +443,69 @@ final _reDrop = RegExp(r'^\[drop\] 当前 uid=(\d+)');
 final _reWarnPosix = RegExp(r'^\[warn\] posix_timers_cache 已被撑到 (\d+)');
 final _reRcLine = RegExp(r'^rc=(-?\d+)\s*$');
 
+// §178 pending 僵尸（rk98260 不收尸时登记；有它 ⇒ rk98260 必须常驻 park）
+final _rePendingReg = RegExp(r'^\[uaf\].*登记 pending 僵尸 pid=(\d+)');
+final _reZombieKept = RegExp(r'^\[uaf\] 僵尸保留 pid=(\d+)');
+final _reHoldPendingCounts = <RegExp>[
+  RegExp(r'^\[hold\].*pending=(\d+)'),
+  RegExp(r'^\[hold\].*未收尸僵尸 (\d+) 个'),
+  RegExp(r'^\[hold\].*还有 (\d+) 个 pending 僵尸'),
+];
+
+/// 把一行里的 pending 僵尸信息记进 [r]；返回是否命中（命中则继续下一行）
+bool _parsePendingZombieLine(String line, C98260Report r) {
+  final reg = _rePendingReg.firstMatch(line) ?? _reZombieKept.firstMatch(line);
+  if (reg != null) {
+    final pid = int.parse(reg.group(1)!);
+    if (!r.pendingZombiePids.contains(pid)) r.pendingZombiePids.add(pid);
+    return true;
+  }
+  if (line.startsWith('[hold]')) {
+    for (final re in _reHoldPendingCounts) {
+      final m = re.firstMatch(line);
+      if (m != null) {
+        if ((int.tryParse(m.group(1)!) ?? 0) > 0) r.holdSawPending = true;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// 日志里有没有 pending 僵尸（§178）：有 ⇒ **不能 `pkill -9 -x rk98260`**
+/// （主进程一死，僵尸 reparent 给 init → init 收尸 → 概率性 timerqueue_del panic 重启）。
+bool chain98260HasPendingZombie(String cabLog) =>
+    parse98260Logs(cabLog: cabLog).hasPendingZombie;
+
+/// live reader 的**终局判据**（§178）：本轮是否已有结论（不再等 `ShizukuShell.run` 返回）。
+///
+/// 背景：有 pending 僵尸时（修好的）rk98260 打完 `SUCCESS`/`FAIL` 会常驻 park、**不退出**，
+/// `ShizukuShell.run(chain98260LaunchCmd(...))` 一直到 Shizuku 超时（33 分钟）才返回。
+///   · `FAIL` 行 ⇒ 已有结论（失败）；
+///   · `SUCCESS` 行 ⇒ 有结论；「加载 KernelSU」开着时还要 `ksu_load.log` 全绿。正常时序里
+///     KSU 段在 `SUCCESS` 之前就写完了；给 [grace] 兜底（拿到 `SUCCESS` 后再等一个周期仍不全绿
+///     ⇒ 当作失败结论，不无限等，比如 KSU 段失败/日志被截断）。
+bool is98260LiveFinished(
+  C98260Report rep, {
+  bool ksuEnabled = true,
+  Duration sinceSuccess = Duration.zero,
+  Duration grace = const Duration(seconds: 6),
+}) {
+  if (rep.sawFailLine) return true;
+  if (!rep.sawSuccessLine) return false;
+  if (!ksuEnabled) return true;
+  if (rep.ksu.allGreen) return true;
+  return sinceSuccess >= grace;
+}
+
+/// live reader 的**成功判据**（§178）：`SUCCESS` + `ksu_load.log` 全绿即认定完成。
+/// （`SUCCESS` 只是 rk98260 的「有 attempt 达成」，不等于整链成功；所以必须配上 KSU 全绿。
+/// 「加载 KernelSU 模块」关掉时 rk98260 跳过 KSU 段 ⇒ ksu_load.log 为空，只看 `SUCCESS` + cap16。）
+bool is98260LiveSuccess(C98260Report rep, {bool ksuEnabled = true}) =>
+    rep.sawSuccessLine &&
+    rep.cap16Count > 0 &&
+    (!ksuEnabled || rep.ksu.allGreen);
+
 void _parseCab(String text, C98260Report r) {
   if (text.isEmpty) return;
   C98260Attempt? cur;
@@ -440,6 +531,8 @@ void _parseCab(String text, C98260Report r) {
       r.startUid = int.parse(dropM.group(1)!);
       continue;
     }
+    // §178：pending 僵尸登记 / [hold] 常驻 park 行（有它 ⇒ rk98260 不能死）
+    if (_parsePendingZombieLine(line, r)) continue;
     final slideM = _reSlide.firstMatch(line);
     if (slideM != null) {
       r.slide = slideM.group(1)!;

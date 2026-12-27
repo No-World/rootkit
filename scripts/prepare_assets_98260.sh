@@ -10,7 +10,7 @@
 # module.ko 复用 64560 的 assets/module.ko。
 #
 # 部分源在 lab（D:\honor_root）：
-#   RK98260 : lab/rk98260/rk98260              （ONE_SHOT 全链二进制，md5 5d04530273dcb075816eed38c7760aad）
+#   RK98260 : lab/rk98260/rk98260              （ONE_SHOT 全链二进制，§178 修后 md5 09d5ba57df75ac44b585b2b74a065236；§177 时 5d045302…）
 #   RUNNER  : work/tmp/rk98260_run.sh          （设备侧 runner，md5 eb6cd4aa9a46890e251655f15c326f3f）
 #   KOPATCH : lab/rk98260/rk98260_kopatch      （自研 kopatch，md5 52131c16bc3d0003e37d43d4f4a33322）
 #   TINY    : work/tmp/tiny                    （336B EXEC_TARGET stub）
@@ -49,4 +49,4 @@ for f in rk98260 rk98260_kopatch; do
   printf '%s ' "$f"; gzip -dc "$A/$f.gz" | md5sum | cut -d' ' -f1
 done
 printf 'rk98260_run.sh '; md5sum "$A/rk98260_run.sh" | cut -d' ' -f1
-echo "预期：rk98260=5d04530273dcb075816eed38c7760aad  rk98260_kopatch=52131c16bc3d0003e37d43d4f4a33322  rk98260_run.sh=eb6cd4aa9a46890e251655f15c326f3f"
+echo "预期：rk98260=09d5ba57df75ac44b585b2b74a065236  rk98260_kopatch=52131c16bc3d0003e37d43d4f4a33322  rk98260_run.sh=eb6cd4aa9a46890e251655f15c326f3f"
