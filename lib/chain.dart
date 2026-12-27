@@ -1742,6 +1742,14 @@ class RootChain extends ChangeNotifier {
       suggestions.add('已越狱 + KSU 模块已加载（未启用 su）——「启用 su」开关是关的：'
           'KSU 模块照常加载，但没有启用 sucompat、不做 su 验证；要 su 就打开它再跑一次。');
     }
+    if (rep != null && rep.hasPendingZombie) {
+      final pids = rep.pendingZombiePids.isEmpty
+          ? '?'
+          : rep.pendingZombiePids.join(',');
+      suggestions.add('本次运行登记了 pending 僵尸（pid=$pids，§178）：rk98260 会常驻 park 持有它们，'
+          'App 不会 pkill（主进程一死 → init 收尸 → 概率性 panic 重启）；'
+          '用完 root/su 后请直接重启设备恢复干净状态（KSU 模块不跨重启）。');
+    }
     final env = _byId[StageId.env];
     if (env != null && env.status == StageStatus.failed) {
       suggestions.add('98260 资产部署/环境检查失败：看日志 [98260] / [env] 行（Shizuku 在线？/data/local/tmp 可写？）；'
@@ -2194,9 +2202,17 @@ class RootChain extends ChangeNotifier {
     notifyListeners();
     if (route == ChainRoute.c98260) {
       // 98260：杀 rk98260 / rk98260_run.sh（rk98260 忽略 SIGTERM ⇒ 必须 -9）
-      await ShizukuShell.run('pkill -9 -x rk98260 2>/dev/null');
-      await ShizukuShell.run('pkill -9 -f "[c]abB.sh" 2>/dev/null');
-      _log('[stop] 已清理 rk98260 / rk98260_run.sh');
+      // ★ §178：**有 pending 僵尸时拒绝 kill** —— 主进程一死，僵尸 reparent 给 init
+      //   ⇒ init wait4 收尸 ⇒ 概率性 timerqueue_del panic（同点重启）。让 rk98260 继续常驻 park，
+      //   唯一安全收尾是重启设备。
+      if (await _hasPendingZombie98260()) {
+        _log('[stop] ⚠ 日志里有 pending 僵尸 ⇒ 拒绝 pkill rk98260（§178 退出口 panic）；'
+            'rk98260 保持常驻 park 持有僵尸，请直接重启设备');
+      } else {
+        await ShizukuShell.run('pkill -9 -x rk98260 2>/dev/null');
+        await ShizukuShell.run('pkill -9 -f "[r]k98260_run.sh" 2>/dev/null');
+        _log('[stop] 已清理 rk98260 / rk98260_run.sh');
+      }
       await restoreOptions();
       notifyListeners();
       return;
@@ -2699,8 +2715,16 @@ class RootChain extends ChangeNotifier {
     _log('[clean] 清理残留：停 root shell / 删原生件与临时文件…');
     if (route == ChainRoute.c98260) {
       // 98260：杀掉 rk98260 / rk98260_run.sh；删掉部署的二进制与 KSU 件（日志保留）
-      await ShizukuShell.run('pkill -9 -x rk98260 2>/dev/null');
-      await ShizukuShell.run('pkill -9 -f "[r]k98260_run.sh" 2>/dev/null');
+      // ★ §178：**有 pending 僵尸时拒绝 pkill rk98260** —— 成功后它常驻 park 是故意的
+      //   （持有 pending 僵尸，不让 init 收尸）；一 kill 就扣 panic 扳机。此时只删落盘件、
+      //   保留 rk98260 常驻到重启（已 insmod 的模块不受影响）。
+      if (await _hasPendingZombie98260()) {
+        _log('[clean] ⚠ 日志里有 pending 僵尸 ⇒ 拒绝 pkill rk98260（§178）；'
+            'rk98260 常驻 park 持有僵尸，请直接重启设备清除（日志保留）');
+      } else {
+        await ShizukuShell.run('pkill -9 -x rk98260 2>/dev/null');
+        await ShizukuShell.run('pkill -9 -f "[r]k98260_run.sh" 2>/dev/null');
+      }
       final r = await ShizukuShell.run(
           'rm -f $k98260Bin $k98260RunSh $k98260KoPatch $k98260Tiny $k98260FinitKo '
           '$k98260KsuReadyKo $k98260KsuTemplate $k98260Syms $k98260Ksud $k98260LibAdbRoot '
@@ -4118,11 +4142,44 @@ class RootChain extends ChangeNotifier {
     // 若 App 被 SELinux 挡住读不了 /data/local/tmp（EACCES），自动关闭实时刷新，结束后再解析。
     final live = _C98260LiveReader(
         cabPath: cabPath, ksuPath: k98260KsuLoadLog, finitPath: k98260FinitLog);
-    final poll = Timer.periodic(const Duration(seconds: 2), (_) async {
-      if (!running || _stop) return;
+
+    final t0 = DateTime.now();
+    // ★ §178：**不再 await ShizukuShell.run 的返回** —— 有 pending 僵尸时（修好的）rk98260
+    //   打完 SUCCESS/FAIL 会**常驻 park**，启动命令直到 Shizuku 超时（mrTimeoutSec+180 = 33 分钟）
+    //   才返回。完成判据改成 live reader（cab 读到 SUCCESS + ksu_load.log 全绿，或读到 FAIL）；
+    //   ShizukuShell.run 的返回只当「进程已经退出」的额外信号。
+    final launchFut = ShizukuShell.run(chain98260LaunchCmd(tag: tag),
+        timeoutMs: (p.mrTimeoutSec + 180) * 1000);
+    ShellResult? launchRes;
+    var launchDone = false;
+    launchFut.then((r) {
+      launchRes = r;
+      launchDone = true;
+    });
+
+    var why = '';
+    DateTime? endSeenAt;
+    while (true) {
+      if (_stop || !running) {
+        why = 'stop';
+        break;
+      }
       try {
         final rep = await live.poll();
-        if (rep != null) _apply98260Live(rep);
+        if (rep != null) {
+          _apply98260Live(rep);
+          if (rep.sawSuccessLine || rep.sawFailLine) {
+            endSeenAt ??= DateTime.now();
+          }
+          if (is98260LiveFinished(rep,
+              ksuEnabled: p.ksuEnabled,
+              sinceSuccess: endSeenAt == null
+                  ? Duration.zero
+                  : DateTime.now().difference(endSeenAt))) {
+            why = 'live';
+            break;
+          }
+        }
       } on FileSystemException catch (e) {
         live.disable();
         if (!_liveWarned98260) {
@@ -4130,19 +4187,30 @@ class RootChain extends ChangeNotifier {
           _log('[98260] App 无法直读设备日志（${e.message}）⇒ 运行期间不刷新进度，结束后再解析');
         }
       } catch (_) {}
-    });
-
-    final t0 = DateTime.now();
-    final r = await ShizukuShell.run(chain98260LaunchCmd(tag: tag),
-        timeoutMs: (p.mrTimeoutSec + 180) * 1000);
-    poll.cancel();
-    final el = DateTime.now().difference(t0).inSeconds;
-    if (r.code == -9) {
-      _log('[98260] 启动命令超时（rc=-9）⇒ 杀残留 rk98260');
-      await ShizukuShell.run('pkill -9 -x rk98260 2>/dev/null');
+      if (launchDone) {
+        why = 'exit';
+        break;
+      }
+      await Future<void>.delayed(const Duration(seconds: 2));
     }
-    if (r.all.trim().isNotEmpty) {
-      _log('[98260] shell rc=${r.code}（${el}s）：${r.all.trim()}');
+    final el = DateTime.now().difference(t0).inSeconds;
+    if (why == 'live') {
+      _log('[98260] live reader 已读到结论（${el}s）⇒ 认定完成，不等 rk98260 主进程退出'
+          '（§178：有 pending 僵尸时它会常驻 park）');
+    } else if (why == 'exit') {
+      final r = launchRes;
+      if (r != null) {
+        if (r.code == -9) {
+          // §178：rc=-9 是 Shizuku 超时杀掉 shell 的返回。**绝不能 pkill rk98260**：
+          // 成功时它是故意常驻 park 持有 pending 僵尸的，一杀僵尸交 init 收尸 ⇒ panic 重启。
+          _log('[98260] 启动命令超时（rc=-9，${el}s）⇒ 保留 rk98260 不 pkill（§178）');
+        }
+        if (r.all.trim().isNotEmpty) {
+          _log('[98260] shell rc=${r.code}（${el}s）：${r.all.trim()}');
+        }
+      }
+    } else {
+      _log('[98260] 已停止 · 不再等 rk98260 退出（§178）');
     }
 
     // 结束后（无竞态窗口）用 shell 拉全量三份日志再解析（含 App 直读失败的情形）
@@ -4168,6 +4236,7 @@ class RootChain extends ChangeNotifier {
     phase = '98260 运行中 · attempt ${rep.attempts.length}/${rep.attemptsMax}'
         '（命中 ${rep.hitCount} · cap16 ${rep.cap16Count}）';
     final sig = 'n=${rep.attempts.length} hit=${rep.hitCount} cap16=${rep.cap16Count} '
+        'pend=${rep.pendingZombiePids.length} '
         'slide=${rep.ksu.slide.isEmpty ? '-' : rep.ksu.slide} finit=${rep.ksu.finitOk} '
         'mods=${rep.ksu.mods} tail=${rep.ksu.tailOk} su=${rep.ksu.suOk}';
     if (sig != _liveSig98260) {
@@ -4322,6 +4391,15 @@ class RootChain extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 当前 98260 运行日志里有没有 pending 僵尸（§178）——有则停止/清理时拒绝 pkill rk98260。
+  /// 读不到（无 TAG / 日志已不在）⇒ 当作没有（否则就无法停止）。
+  Future<bool> _hasPendingZombie98260() async {
+    final tag = tag98260;
+    if (tag.isEmpty) return false;
+    final r = await ShizukuShell.run('cat ${chain98260CabLog(tag)} 2>/dev/null');
+    return chain98260HasPendingZombie(r.out);
+  }
+
   /// 98260 的 su 验证（与 64560 的 verify 相同判据，只是候选路径按新版 ksud 排）
   Future<void> _run98260Verify() async {
     _stage(StageId.verify, StageStatus.running, detail: 'su 验证…');
@@ -4441,6 +4519,8 @@ class RootChain extends ChangeNotifier {
           (l.startsWith('attempt ') &&
               (l.contains('达成') || l.contains('未成') || l.contains('干净中止'))) ||
           l.contains('STOP_ON_KSU') ||
+          l.contains('pending 僵尸') ||
+          l.startsWith('[hold]') ||
           l.startsWith('SUCCESS') ||
           l.startsWith('FAIL') ||
           l.contains('[tpl] 形状汇总') ||

@@ -541,4 +541,164 @@ rc=0
       expect(k.mods, 1);
     });
   });
+
+  // ------------------------------------------------------------------ §178
+
+  group('§178 退出口 panic：pending 僵尸识别 + live 完成判据', () {
+    /// 真实行（2026-12-26 rk98260_p1226_223235.log §2.1）
+    const pendingOnly = r'''
+===== attempt 1/30 (posix=864) =====
+[stream] page_freed=0 pfn=0 order=-1 cpu=-1 (33453 ms, 0 iter)
+[uaf] ★★★ 判据未覆盖（ah=0）⇒ **不收尸**：避免 rb_erase 踩垃圾 panic
+[uaf]   本发计为白跑；要旧行为（会 panic 重启）用 REAP_ON_MISS=1
+[uaf] 僵尸保留 pid=19261（不 wait4；cache 会涨，多发后建议重启）
+[uaf] ★ 登记 pending 僵尸 pid=19261：必须保持进程存活（否则 init 收尸会 panic）
+attempt 1 未成（enforce 仍 0）
+''';
+
+    /// 先 miss（登记 pending 僵尸）再命中（§178 复现型）；命中后常驻 park
+    const pendingThenHit = r'''
+===== attempt 1/30 (posix=864) =====
+[stream] page_freed=0 pfn=0 order=-1 cpu=-1 (33453 ms, 0 iter)
+[uaf] 僵尸保留 pid=19261（不 wait4；cache 会涨，多发后建议重启）
+[uaf] ★ 登记 pending 僵尸 pid=19261：必须保持进程存活（否则 init 收尸会 panic）
+attempt 1 未成（enforce 仍 0）
+===== attempt 2/30 (posix=865) =====
+[stream] page_freed=1 pfn=0xb80992 order=1 cpu=1 (712 ms, 0 iter)
+[uaf] enforce after reap=0
+[anchor] immediate pid=8350 selfuid=0 ever0=1 resuid=0/2000/2000 cap_rc=0 cap_eff=0x992778/0xffffff8b cap16=1 cnt=747
+attempt 2 达成（enforce=0）（NO_EARLY_EXIT ⇒ 继续下一发）
+*** STOP_ON_KSU: kernelsu 已在 /proc/modules ⇒ 停手 ***
+SUCCESS（enforce=1）
+[hold] ★★ 未收尸僵尸 1 个 [19261] ⇒ 常驻 park（subreaper=1，init 永不收尸；EXIT_ON_MISS=1 可强制退出）
+[hold] 存活中（5s）enforce=0 pending=1 [19261]（切勿收尸）
+''';
+
+    test('解析 pending 僵尸 pid（登记行 / 僵尸保留行，去重）', () {
+      final r = parse98260Logs(cabLog: pendingOnly);
+      expect(r.pendingZombiePids, [19261]);
+      expect(r.hasPendingZombie, isTrue);
+      expect(chain98260HasPendingZombie(pendingOnly), isTrue);
+    });
+
+    test('硬闸 / foreign_cover 的登记行也认', () {
+      const log = '[uaf] ★ 登记 pending 僵尸 pid=19262（硬闸）\n'
+          '[uaf] ★ 登记 pending 僵尸 pid=19263（foreign_cover）\n';
+      final r = parse98260Logs(cabLog: log);
+      expect(r.pendingZombiePids, [19262, 19263]);
+      expect(r.hasPendingZombie, isTrue);
+    });
+
+    test('[hold] park 行也能看出 pending（即使没有 pid 台账行）', () {
+      const park = '[hold] ★★ 未收尸僵尸 2 个 [19261,19529] ⇒ 常驻 park（subreaper=1）\n';
+      const alive = '[hold] 存活中（60s）enforce=1 pending=2 [19261,19529]（切勿收尸）\n';
+      const ignored =
+          '[hold] §178：HOLD_MAX_S=20 被忽略 —— 还有 2 个 pending 僵尸 [19261,19529]\n';
+      expect(parse98260Logs(cabLog: park).hasPendingZombie, isTrue);
+      expect(parse98260Logs(cabLog: alive).hasPendingZombie, isTrue);
+      expect(parse98260Logs(cabLog: ignored).hasPendingZombie, isTrue);
+      expect(
+          parse98260Logs(
+                  cabLog: '[hold] 存活中（60s）enforce=1 pending=0 []（切勿收尸）\n')
+              .hasPendingZombie,
+          isFalse);
+    });
+
+    test('干净成功日志没有 pending 僵尸 ⇒ 可以 pkill', () {
+      expect(parse98260Logs(cabLog: cabWin).hasPendingZombie, isFalse);
+      expect(parse98260Logs(cabLog: cabHitCap16).hasPendingZombie, isFalse);
+      expect(chain98260HasPendingZombie(cabWin), isFalse);
+    });
+
+    test('成功 + pending 僵尸（复现型）⇒ 认定成功但禁止 pkill', () {
+      final r = parse98260Logs(
+          cabLog: pendingThenHit, ksuLog: ksuWin, finitLog: finitWin);
+      expect(r.hasPendingZombie, isTrue);
+      expect(r.pendingZombiePids, [19261]);
+      expect(r.sawSuccessLine, isTrue);
+      expect(is98260LiveSuccess(r), isTrue);
+      expect(is98260LiveFinished(r), isTrue);
+      expect(chain98260HasPendingZombie(pendingThenHit), isTrue);
+    });
+
+    test('ksu.allGreen：全绿才对；任一失败面 / 空日志都不算', () {
+      final ok = parse98260Logs(cabLog: cabHitCap16, ksuLog: ksuWin).ksu;
+      expect(ok.allGreen, isTrue);
+      // 空日志
+      expect(parse98260Logs(cabLog: cabHitCap16, ksuLog: '').ksu.allGreen, isFalse);
+      // finit 成功但 kernelsu 不在 /proc/modules（KSU_MODS=0 且无 kernelsu Live 行）
+      expect(
+          parse98260Logs(
+                  cabLog: cabHitCap16,
+                  ksuLog: ksuWin
+                      .replaceFirst('KSU_MODS=1', 'KSU_MODS=0')
+                      .replaceFirst(
+                          'kernelsu 221184 0 - Live 0xffffffd1000f2000 (O)\n', ''))
+              .ksu
+              .allGreen,
+          isFalse);
+      // kopatch 失败
+      expect(
+          parse98260Logs(
+                  cabLog: cabHitCap16,
+                  ksuLog: ksuWin.replaceFirst('KO_PATCH_RC=0', 'KO_PATCH_RC=1'))
+              .ksu
+              .allGreen,
+          isFalse);
+      // su 没闭环
+      expect(
+          parse98260Logs(
+                  cabLog: cabHitCap16,
+                  ksuLog: ksuWin.replaceFirst('SU_ID_RC=0', 'SU_ID_RC=1'))
+              .ksu
+              .allGreen,
+          isFalse);
+      // SU_ENABLE=0（关掉「启用 su」）⇒ 不要求 su，其余全绿就算全绿
+      const suOff = 'KSU_SLIDE kallsyms_printk=0xffffffd10052c944 syms_printk=0xffffffc08012c944 slide=0x1080400000\n'
+          'PATCHED=225 MISSING=0 REPAIRED=0 VERMAGIC=6.12.58-android16-6\nKO_PATCH_RC=0\n'
+          'KSU_FINIT ok=1 rc=0 errno=0\nKSU_MODS=1\n'
+          'KSU_MODE=install SU_ENABLE=0 KSU_STEPS=install,feature\n'
+          'KSU_INSTALL_RC=0\nKSU_FEATURE_RC=0\n'
+          'kernelsu 221184 0 - Live 0xffffffd1000f2000 (O)\nSU_ENABLE=0\n';
+      expect(parse98260Logs(cabLog: cabHitCap16, ksuLog: suOff).ksu.allGreen, isTrue);
+    });
+
+    test('live 成功判据：SUCCESS + ksu 全绿（不等 ShizukuShell.run 返回）', () {
+      final win = parse98260Logs(
+          cabLog: cabWin, ksuLog: ksuWin, finitLog: finitWin);
+      expect(is98260LiveSuccess(win), isTrue);
+      // 只有 cab 的 SUCCESS、ksu 不全绿 ⇒ 不算成功
+      final noKsu = parse98260Logs(cabLog: cabWin);
+      expect(noKsu.sawSuccessLine, isTrue);
+      expect(is98260LiveSuccess(noKsu), isFalse);
+      // 日志还在写（没 SUCCESS/FAIL）⇒ 既不算完成也不算成功
+      final running = parse98260Logs(
+          cabLog: cabWin.substring(0, cabWin.indexOf('SUCCESS')),
+          ksuLog: ksuWin);
+      expect(is98260LiveFinished(running), isFalse);
+      expect(is98260LiveSuccess(running), isFalse);
+      // 「加载 KernelSU」关掉 ⇒ 跳过 KSU 段（ksu_load.log 为空）：SUCCESS + cap16 即成功
+      expect(is98260LiveSuccess(parse98260Logs(cabLog: cabWin), ksuEnabled: false),
+          isTrue);
+      expect(is98260LiveFinished(parse98260Logs(cabLog: cabWin), ksuEnabled: false),
+          isTrue);
+    });
+
+    test('live 终局判据：FAIL 立刻结束；SUCCESS 但 ksu 未全绿给 grace 兜底', () {
+      final fail = parse98260Logs(cabLog: cabMiss);
+      expect(fail.sawFailLine, isTrue);
+      expect(is98260LiveFinished(fail), isTrue);
+      expect(is98260LiveSuccess(fail), isFalse);
+      // SUCCESS 已打印但 ksu_load.log 还没全绿（时序/日志截断）⇒ 先等，超过 grace 才收尾
+      final partial = parse98260Logs(cabLog: cabWin);
+      expect(is98260LiveFinished(partial, sinceSuccess: Duration.zero), isFalse);
+      expect(
+          is98260LiveFinished(partial,
+              sinceSuccess: const Duration(seconds: 6)),
+          isTrue);
+      // ksu 全绿则不必等 grace
+      final win = parse98260Logs(cabLog: cabWin, ksuLog: ksuWin);
+      expect(is98260LiveFinished(win, sinceSuccess: Duration.zero), isTrue);
+    });
+  });
 }

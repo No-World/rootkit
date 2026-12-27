@@ -220,7 +220,7 @@ assets/
 
 | 设备路径（`/data/local/tmp/rk/`） | APK 内 asset | 部署后大小 | 作用 |
 |---|---|---|---|
-| `rk98260` | `assets/98260/rk98260.gz` | 1,083,600 B | ONE_SHOT 全链二进制（§177 改名） |
+| `rk98260` | `assets/98260/rk98260.gz` | 1,083,752 B | ONE_SHOT 全链二进制（§177 改名；**§178 修**：pending 僵尸台账 + 成功收尸不再误清 + 禁 `HOLD_MAX_S` 自杀，md5 `09d5ba57…`） |
 | `rk98260_run.sh` | `assets/98260/rk98260_run.sh` | 6,307 B | 设备侧 runner（固定 env → `timeout … ./rk98260` → 写 `.done`） |
 | `rk98260_kopatch` | `assets/98260/rk98260_kopatch.gz` | 715,600 B | **自研** kopatch：按当场 slide 打 KSU 模板（vermagic + SHN_ABS） |
 | `tiny` | `assets/98260/tiny` | 336 B | `EXEC_TARGET`：336B 死循环 stub（缩短 victim exec 路径） |
