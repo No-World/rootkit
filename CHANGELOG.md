@@ -1,6 +1,6 @@
 # 变更记录
 
-## 未发布
+## v1.1.1 — 2026-12-27
 
 - **★ 移除内置 KernelSU 二进制（不再内置 LKM 模板 / ksud / libadbroot / syms 表）**（owner：「其实我们没有必要内置 lkm」）：
   - 删除仓库 / APK 内的 `assets/ksu_template.ko`、`assets/ksu_template.ko.gz`、
