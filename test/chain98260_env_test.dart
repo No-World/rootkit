@@ -332,12 +332,14 @@ void main() {
     });
 
     test('§178：assets/98260/rk98260.gz 是修后的新二进制（不是 v1.1.0 的旧件）', () {
-      // §178（2026-12-26）：新二进制解压后 1,083,752 B（旧 1,083,600 B；md5 09d5ba57… / 旧 5d045302…）。
+      // §178（2026-12-26）：新二进制未 strip 1,083,752 B（md5 09d5ba57…；旧 1,083,600 B / 5d045302…）。
+      // 2026-12-27 载荷 strip：同一源码 + 同参数只加 `-s`（.text 逐字节不变）⇒ 936,576 B，
+      // md5 fcd4feebec4f71b20e80cb27761b4a0a。
       // 用「解压长度 + 新日志字符串」钉死，防止打包时忘了换资产（旧二进制在有 pending 僵尸时
       // 成功收尸会误清标记 → 主进程退出 → init 收尸 → panic 重启）。
       final raw = File('assets/98260/rk98260.gz').readAsBytesSync();
       final bin = gzip.decode(raw);
-      expect(bin.length, 1083752);
+      expect(bin.length, 936576);
       expect(bin.sublist(0, 4), [0x7f, 0x45, 0x4c, 0x46]); // ELF
       final txt = utf8.decode(bin, allowMalformed: true);
       // 新二进制才有的 §178 行（HOLD_MAX_S 被忽略 / pending 台账 park）

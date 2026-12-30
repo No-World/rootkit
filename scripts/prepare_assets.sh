@@ -17,6 +17,11 @@
 #
 # 注意：**仓库 / APK 不再内置 KernelSU LKM 模板**（模板跟本机管理器版本走：App 从 GitHub 获取或
 # 用户本地导入；校验/缓存见 lib/ksu_lkm.dart；文档 docs/07-ksu-332-adaptation.md）。
+#
+# 载荷全部 strip 过（2026-12-27）：`-s` 加在**链接参数**里，只去 `.symtab`/`.strtab`，
+# `.text`/`.rodata`/`.data`/`.eh_frame` 与未 strip 版逐字节一致（程序头/入口也一致）。
+# 不要编译后用 strip/objcopy 后处理：这些静态 ELF 的 `.rela.plt` 会让本机
+# llvm-strip/objcopy 报 "Link field value 26 in section .rela.plt is not a symbol table"。
 set -eu
 cd "$(dirname "$0")/.."
 # LAB 可覆盖：worktree（git worktree 布局）里 ../cve-2026-64560 不存在，
@@ -25,14 +30,14 @@ LAB=${LAB:-../cve-2026-64560}
 A=assets
 mkdir -p "$A"
 CC=${CC:-aarch64-linux-gnu-gcc}
-FLAGS="-O2 -static -pthread"
+FLAGS="-O2 -static -pthread -s"
 
 echo "[1/4] 编译 exploit / 探针 / 工具"
 $CC $FLAGS -o "$A/x645" "$LAB/exploit_64560_arw.c"
 $CC $FLAGS -o "$A/pc" "$LAB/probe_cand.c"
 $CC $FLAGS -o "$A/ml2" third_party/kernelsu/tools/modload.c
-$CC -O2 -static -o "$A/ksupatch" "$LAB/ksupatch.c"
-$CC -O2 -static -o "$A/koquery" "$LAB/koquery.c"
+$CC -O2 -static -s -o "$A/ksupatch" "$LAB/ksupatch.c"
+$CC -O2 -static -s -o "$A/koquery" "$LAB/koquery.c"
 
 echo "[2/4] 内核模块"
 $CC -c -DMODNAME='"pwn4"' -O2 -fno-pic -fno-stack-protector \
@@ -44,10 +49,15 @@ if [ ! -f "$A/kallsyms_6.12.58.bin.gz" ]; then
   echo "  缺 $A/kallsyms_6.12.58.bin.gz：请运行 python3 scripts/mk_symtab.py <kallsyms_dump> $A/kallsyms_6.12.58.bin.gz"
 fi
 
-echo "[4/4] gzip（APK 内以 .gz 存放）"
+echo "[4/4] gzip -9 -n（APK 内以 .gz 存放；-n 不写文件名/mtime ⇒ 可重复）"
 for f in x645 pc ml2 ksupatch koquery; do
-  gzip -9 -kf "$A/$f"
+  gzip -9 -n -c "$A/$f" > "$A/$f.gz"
 done
 
+echo "---- 载荷 md5（strip 后，应与文档一致）----"
+md5sum "$A/x645" "$A/pc" "$A/ml2" "$A/ksupatch" "$A/koquery"
+echo "预期：x645=c219eaa2e0d1c5a1091faa9761e6a882  pc=5ac7ac4cfa48466700746b9b55cf450b"
+echo "      ml2=e35096923bf06cc8466416a34d28a632  ksupatch=01544d8501a31776f8ebf1e0886924fd"
+echo "      koquery=5c0036823ba7bf23e63cfe26863d5633（.comment 的 gcc 版本串随工具链小版本变；以 .text 为准）"
 echo "完成。若缺离线符号表，请运行：python3 scripts/mk_symtab.py <kallsyms_dump> $A/kallsyms_6.12.58.bin.gz"
 ls -la "$A" | tail -20

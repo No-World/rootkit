@@ -1,5 +1,29 @@
 # 变更记录
 
+## 未发布
+
+- **载荷 strip（7 个 `.gz` 合计 -219 KB / APK ≈ -1.1%）**：7 个静态 ELF 载荷（`x645` / `pc` / `ksupatch` /
+  `koquery` / `ml2` / `assets/98260/{rk98260,rk98260_kopatch}`）用**原参数 + 链接期 `-s`** 重编
+  （只去 `.symtab`/`.strtab`，源码与编译器同前）：
+  - **代码不变**：逐文件比对 `.text` md5 全部相同；`.rodata`/`.data`/`.eh_frame` 与程序头/入口也一致
+    （仅 `.note.gnu.build-id` 因加 `-s` 重算而变；`koquery` 的 `.comment` 是 gcc 小版本串 22.04.3→22.04.4）。
+  - **收益**：7 个 `.gz` 合计 2,494,840 → 2,275,341 B（**-219,499 B / -8.8%**）；解压后
+    5,423,736 → 4,603,392 B（-15.1%）。新未压缩 md5：x645 `c219eaa2…`(731,752 B) / pc `5ac7ac4c…`(624,728 B) /
+    ksupatch `01544d85…`(612,400 B) / koquery `5c003682…`(546,864 B) / ml2 `e3509692…`(542,768 B) /
+    rk98260 `fcd4feeb…`(936,576 B) / rk98260_kopatch `77b11734…`(608,304 B)。
+  - **为何用编译期 `-s`**：本机 `llvm-strip`/`objcopy` 处理这些 ELF 报
+    `Link field value 26 in section .rela.plt is not a symbol table`。
+  - **同步**：`scripts/prepare_assets.sh`（FLAGS 加 `-s`、`gzip -9 -n`、预期 md5）、
+    `scripts/prepare_assets_98260.sh`（改为从 lab 源码按原参数 + `-s` 编译，`gzip -9 -n`，预期 md5/大小）、
+    `test/payload_assets_test.dart` 新增「7 个载荷无 `.symtab`/`.strtab` 段」（按 ELF 段名表查，
+    不搜字符串——ksupatch/koquery/rk98260_kopatch 的代码自己就要解析 `.ko` 的 `.symtab`）、
+    `test/chain98260_env_test.dart` 解压长度 936,576、`README` / `docs/06` / 预期 md5 注释同步。
+  - **只测量、未入本 PR**（会改代码生成，需真机复测）：去 `.eh_frame`
+    （`-fno-asynchronous-unwind-tables -fno-unwind-tables`，7 个合计 gz 仅 -5.6 KB：静态 glibc 自己的表还在；
+    `.eh_frame` 当前共 ~373 KB，rk98260 最大 66,620 B）、`-Os`（gz -29 KB）、
+    `-ffunction-sections -fdata-sections -Wl,--gc-sections`（gz **-68 KB**，最大头）、
+    `-Wl,--build-id=none`（gz -0.6 KB）；`-Os` + 去 unwind + gc-sections 合起来 gz -102 KB。
+
 ## v1.1.1 — 2026-12-27
 
 - **★ 移除内置 KernelSU 二进制（不再内置 LKM 模板 / ksud / libadbroot / syms 表）**（owner：「其实我们没有必要内置 lkm」）：

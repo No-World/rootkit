@@ -195,7 +195,8 @@ cp android/key.properties.example android/key.properties    # 填自己的 keyst
 - `lib/chain98260_env.dart` / `lib/chain98260_log.dart`：**CVE-2026-98260 独立路线**（ONE_SHOT 一发全链）的
   env/命令构造与日志解析（纯 Dart，可离线单测；见 [`docs/06-cve-2026-98260-route.md`](docs/06-cve-2026-98260-route.md)）
 - `assets/`：64560 的 x645(exploit，编自 `../cve-2026-64560/exploit_64560_arw.c`)、pc(候选探针)、module.ko(pwn4 模块)、
-  ml2(加载器)、ksupatch、koquery、kallsyms_6.12.58.bin.gz（**不内置 LKM 模板**：模板运行期按管理器版本获取/本地上传）
+  ml2(加载器)、ksupatch、koquery、kallsyms_6.12.58.bin.gz（**不内置 LKM 模板**：模板运行期按管理器版本获取/本地上传）；
+  7 个静态 ELF 载荷均已 strip（链接参数加 `-s`，只去 `.symtab`/`.strtab`，代码段与未 strip 版逐字节相同；2026-12-27，详见 [docs/06](docs/06-cve-2026-98260-route.md)）
 - `assets/98260/`（§177 改名 + 自研 kopatch）：`rk98260`（ONE_SHOT 全链二进制）/ `rk98260_run.sh`（设备侧 runner）/
   `rk98260_kopatch`（自研，按当场 slide 给 KSU 模板打补丁）/ `tiny`；`syms_61258.txt` 运行期由模板 UND 生成，
   `ksud_kernelsu.manager` / `libadbroot.so` 从本机管理器 APK 提取（均不内置）；`module.ko` 复用 64560 的资产
@@ -218,9 +219,9 @@ assets/
 
 | 设备路径（`/data/local/tmp/rk/`） | 来源 | 部署后大小 | 作用 |
 |---|---|---|---|
-| `rk98260` | `assets/98260/rk98260.gz` | 1,083,752 B | ONE_SHOT 全链二进制（§177 改名；**§178 修**：pending 僵尸台账 + 成功收尸不再误清 + 禁 `HOLD_MAX_S` 自杀，md5 `09d5ba57…`） |
+| `rk98260` | `assets/98260/rk98260.gz` | 936,576 B | ONE_SHOT 全链二进制（§177 改名；**§178 修**：pending 僵尸台账 + 成功收尸不再误清 + 禁 `HOLD_MAX_S` 自杀；2026-12-27 strip：md5 `fcd4feeb…`，未 strip 版 1,083,752 B / `09d5ba57…`） |
 | `rk98260_run.sh` | `assets/98260/rk98260_run.sh` | 6,307 B | 设备侧 runner（固定 env → `timeout … ./rk98260` → 写 `.done`） |
-| `rk98260_kopatch` | `assets/98260/rk98260_kopatch.gz` | 715,600 B | **自研** kopatch：按当场 slide 打 KSU 模板（vermagic + SHN_ABS） |
+| `rk98260_kopatch` | `assets/98260/rk98260_kopatch.gz` | 608,304 B | **自研** kopatch：按当场 slide 打 KSU 模板（vermagic + SHN_ABS；strip 后 md5 `77b11734…`，未 strip 版 715,600 B / `52131c16…`） |
 | `tiny` | `assets/98260/tiny` | 336 B | `EXEC_TARGET`：336B 死循环 stub（缩短 victim exec 路径） |
 | `module.ko` | `assets/module.ko`（**复用** 64560 资产） | 4,016 B | `FINIT_KO`（pwn4 模块：uid0 + 恢复 selinux initialized）；部署时模块名 `pwn4`→`pwnX` 唯一化 |
 | `ksu-template.ko` | **运行期模板**（缓存/上传/GitHub 获取；不内置） | 随管理器版本 | 与管理器同版本的官方 KSU LKM（v3.3.2 时 472,256 B / sha256 `88dfa463…`），会被当场 kopatch |

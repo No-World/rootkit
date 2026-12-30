@@ -8,12 +8,33 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
 /// 解压并转成可 `contains` 的字符串（ELF 里的常量串都是 ASCII）。
 String _payloadStrings(String gzPath) =>
     latin1.decode(gzip.decode(File(gzPath).readAsBytesSync()), allowInvalid: true);
+
+/// 读 ELF64 的 section 名集合（7 个载荷都是 aarch64 小端静态 ELF，且都有段表）。
+Set<String> _elfSections(Uint8List b) {
+  final d = ByteData.sublistView(b);
+  final shoff = d.getUint64(0x28, Endian.little);
+  final shentsize = d.getUint16(0x3a, Endian.little);
+  final shnum = d.getUint16(0x3c, Endian.little);
+  final shstrndx = d.getUint16(0x3e, Endian.little);
+  final strHdr = shoff + shstrndx * shentsize;
+  final strOff = d.getUint64(strHdr + 0x18, Endian.little);
+  final strSize = d.getUint64(strHdr + 0x20, Endian.little);
+  final str = latin1.decode(b.sublist(strOff, strOff + strSize), allowInvalid: true);
+  final names = <String>{};
+  for (var i = 0; i < shnum; i++) {
+    final no = d.getUint32(shoff + i * shentsize, Endian.little);
+    final end = str.indexOf('\x00', no);
+    names.add(str.substring(no, end < 0 ? str.length : end));
+  }
+  return names;
+}
 
 void main() {
   test('x645 是 P1-11 对齐后的构建（min_drain 门槛 + 落地判据 + selinux base-7）', () {
@@ -59,5 +80,31 @@ void main() {
     // `ml2 ksu_run.ko allow_shell=1 force_feature=adb_root:1` 是空操作，别塞回去。
     expect(s.contains('force_feature'), isFalse,
         reason: 'probe_cand.c 又给 ml2 加了失效的 force_feature 参数？');
+  });
+
+  test('7 个载荷都已 strip（无 .symtab/.strtab；.text 仍存）', () {
+    // 2026-12-27：7 个静态 ELF 载荷在链接参数里加 `-s` 重编（只去 .symtab/.strtab，
+    // .text/.rodata/.data/.eh_frame 与未 strip 版逐字节相同 ⇒ APK gzip 合计 -219 KB）。
+    // 按 ELF 段名表查，不要搜字符串：ksupatch/koquery/rk98260_kopatch 的代码自己要解析
+    // `.ko` 的 `.symtab`，那些字面串本来就该在 payload 里。
+    const payloads = [
+      'assets/x645.gz',
+      'assets/pc.gz',
+      'assets/ksupatch.gz',
+      'assets/koquery.gz',
+      'assets/ml2.gz',
+      'assets/98260/rk98260.gz',
+      'assets/98260/rk98260_kopatch.gz',
+    ];
+    for (final p in payloads) {
+      final bin = Uint8List.fromList(gzip.decode(File(p).readAsBytesSync()));
+      expect(bin.sublist(0, 4), [0x7f, 0x45, 0x4c, 0x46], reason: '$p 不是 ELF');
+      final secs = _elfSections(bin);
+      expect(secs.contains('.text'), isTrue, reason: '$p 没段表或没 .text');
+      expect(secs.contains('.symtab'), isFalse,
+          reason: '$p 还带 .symtab（重跑 scripts/prepare_assets*.sh）');
+      expect(secs.contains('.strtab'), isFalse,
+          reason: '$p 还带 .strtab（重跑 scripts/prepare_assets*.sh）');
+    }
   });
 }
